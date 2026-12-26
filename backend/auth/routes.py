@@ -62,12 +62,19 @@ def _set_session_cookie(response: Response, token: str) -> None:
     )
 
 
+def _refuse_proxy_login() -> None:
+    from ..config import settings
+
+    if settings.proxy_admin_enabled:
+        raise HTTPException(status_code=404, detail="Native sign-in is disabled")
+
+
 def _me_dto(summary: UserSummary) -> MeResponseDTO:
     """The full sign-in response: the user plus the server config the SPA needs."""
     from ..config import settings
     from .oidc import oidc_service
 
-    return user_summary_to_me_dto(
+    result = user_summary_to_me_dto(
         summary,
         settings.ANNOUNCEMENT,
         settings.CARTO_API_KEY,
@@ -76,11 +83,14 @@ def _me_dto(summary: UserSummary) -> MeResponseDTO:
         routing=bool((settings.ROUTING_URL or "").strip()),
         weather=bool((settings.WEATHER_URL or "").strip()),
     )
+    result.proxy_auth = settings.proxy_admin_enabled
+    return result
 
 
 @router.post("/setup", response_model=UserResponseDTO)
 @limiter.limit("5/minute")
 def setup(request: Request, body: SetupRequestDTO, response: Response):
+    _refuse_proxy_login()
     try:
         summary, token = auth_service.setup(
             body.username, body.password, body.smtp_recipient_address
@@ -99,6 +109,7 @@ def _refuse_password_login(request: Request) -> None:
     """403 when this install takes passwords only from trusted networks, or not
     at all, and this request may not use one (backend/auth/password_login.py)."""
     from .password_login import password_login_allowed
+    _refuse_proxy_login()
 
     if not password_login_allowed(_client_ip(request)):
         raise HTTPException(
@@ -160,6 +171,7 @@ def verify_2fa(request: Request, body: TwoFAVerifyRequestDTO, response: Response
 
 @router.get("/2fa/setup", response_model=TwoFASetupResponseDTO)
 def setup_2fa(user: dict = Depends(get_current_user)):
+    _refuse_proxy_login()
     try:
         result = twofa_service.setup_2fa(user)
     except AuthError as e:
@@ -169,6 +181,7 @@ def setup_2fa(user: dict = Depends(get_current_user)):
 
 @router.post("/2fa/enable", response_model=OkDTO)
 def enable_2fa(body: TwoFAEnableRequestDTO, user: dict = Depends(get_current_user)):
+    _refuse_proxy_login()
     refuse_on_demo("Enabling two-factor authentication")
     try:
         twofa_service.enable_2fa(user["id"], body.code)
@@ -179,6 +192,7 @@ def enable_2fa(body: TwoFAEnableRequestDTO, user: dict = Depends(get_current_use
 
 @router.post("/2fa/disable", response_model=OkDTO)
 def disable_2fa(body: TwoFADisableRequestDTO, user: dict = Depends(get_current_user)):
+    _refuse_proxy_login()
     try:
         twofa_service.disable_2fa(user["id"], body.code, body.password)
     except AuthError as e:
@@ -188,6 +202,12 @@ def disable_2fa(body: TwoFADisableRequestDTO, user: dict = Depends(get_current_u
 
 @router.post("/logout", response_model=OkDTO)
 def logout(request: Request, response: Response):
+    from ..config import settings
+
+    if settings.proxy_admin_enabled:
+        # Authentication belongs to the upstream identity provider. Clearing a
+        # Partiu cookie cannot sign that identity out or revoke future access.
+        return OkDTO(ok=True)
     token = request.cookies.get("session")
     auth_service.logout(token)
     response.delete_cookie("session", httponly=True, samesite="lax", secure=True)
@@ -221,6 +241,9 @@ def public_config(request: Request):
     from ..config import settings
     from .password_login import password_login_allowed
 
+    if settings.proxy_admin_enabled:
+        return PublicConfigDTO(oidc_enabled=False, password_login=False, proxy_auth=True)
+
     config = PublicConfigDTO(
         oidc_enabled=settings.oidc_enabled,
         oidc_provider_name=settings.OIDC_PROVIDER_NAME if settings.oidc_enabled else "",
@@ -244,6 +267,7 @@ def update_me(body: UpdateMeRequestDTO, user: dict = Depends(get_current_user)):
 
 @router.post("/change-password", response_model=OkDTO)
 def change_password(body: ChangePasswordRequestDTO, user: dict = Depends(get_current_user)):
+    _refuse_proxy_login()
     refuse_on_demo("Changing the password")
     try:
         auth_service.change_password(

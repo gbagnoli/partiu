@@ -1419,6 +1419,7 @@
     {/if}
 
     <!-- Two-Factor Authentication -->
+    {#if !$currentUser?.proxy_auth}
     <div class="settings-section">
       <div class="settings-section-title">{$t("settings.2fa")}</div>
 
@@ -1598,10 +1599,13 @@
       {/if}
       {/if}
     </div>
+    {/if}
 
     <!-- Appearance -->
     <!-- The OpenID Connect provider: renders only when the server offers it. -->
-    <OidcPanel demo={isDemo} autoSignup={currentSettings?.oidc_auto_signup ?? null} />
+    {#if !$currentUser?.proxy_auth}
+      <OidcPanel demo={isDemo} autoSignup={currentSettings?.oidc_auto_signup ?? null} />
+    {/if}
 
     <div class="settings-section">
       <div class="settings-section-title">{$t("settings.appearance")}</div>
@@ -1672,6 +1676,7 @@
     </div>
 
     <!-- Change Password -->
+    {#if !$currentUser?.proxy_auth}
     <div class="settings-section">
       <div class="settings-section-title">{$t("settings.change_password")}</div>
       {#if isDemo}
@@ -1741,6 +1746,7 @@
       </form>
       {/if}
     </div>
+    {/if}
 
     <!-- Trusted Users -->
     <div class="settings-section">

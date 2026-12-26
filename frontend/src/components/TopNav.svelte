@@ -50,6 +50,7 @@
     {#if $currentUser}
       <span class="nav-user">
         <span class="nav-username">{$currentUser.username}</span>
+        {#if !$currentUser.proxy_auth}
         <button
           class="nav-logout"
           onclick={handleLogout}
@@ -59,6 +60,7 @@
         >
           {loggingOut ? "…" : "↩"}
         </button>
+        {/if}
       </span>
     {/if}
   </div>

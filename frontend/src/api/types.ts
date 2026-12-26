@@ -29,6 +29,8 @@ export interface User {
   /** A forecast service is configured (WEATHER_URL): the Today screen shows
    * today's and tomorrow's weather where the traveller sleeps. */
   weather?: boolean;
+  /** Sign-in belongs to an upstream trusted proxy, not Partiu's native session. */
+  proxy_auth?: boolean;
   /** Linked to the OpenID Connect provider (Settings offers connect/disconnect). */
   oidc_linked?: boolean;
 }
@@ -46,6 +48,8 @@ export interface PublicConfig {
   /** False when the username and password form does not work for this visitor:
    * the provider is the only way in (PASSWORD_LOGIN on the server). */
   password_login?: boolean;
+  /** Sign-in is handled by the trusted reverse proxy. */
+  proxy_auth?: boolean;
 }
 
 export interface OidcStartResponse {

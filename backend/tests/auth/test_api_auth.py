@@ -295,6 +295,7 @@ class TestPublicConfig:
             "oidc_enabled": False,
             "oidc_provider_name": "",
             "password_login": True,
+            "proxy_auth": False,
         }
 
     def test_publishes_the_demo_credentials_when_demo_mode_is_on(self, client, monkeypatch):
@@ -311,6 +312,7 @@ class TestPublicConfig:
             "oidc_enabled": False,
             "oidc_provider_name": "",
             "password_login": True,
+            "proxy_auth": False,
         }
 
     def test_a_configured_password_never_leaks_with_demo_mode_off(self, client, monkeypatch):

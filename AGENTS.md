@@ -468,6 +468,7 @@ Runs: backend tests (70% coverage gate) + frontend lint/type-check + E2E tests (
 - Human-readable names and effect descriptions live in the locale files keyed on the integration's `key`, so the backend ships identifiers only
 
 ### Authentication & security
+- **Trusted shared-admin proxy mode** (`PARTIU_PROXY_ADMIN`, `backend/config.py`, `backend/auth/session.py`): opt-in JSON object with exactly `user_id` (positive numeric id) and `logins` (unique exact strings). Each authenticated request requires exactly one `X-Partiu-Verified-User` value matching the case-sensitive allowlist, then rechecks that the pinned existing database user is still an admin. It never creates or discovers an account and never falls back to native cookies or bearer credentials. Setup, password login, 2FA sign-in/setup, and all OIDC routes are disabled; public config hides native sign-in. Logout clears local browser state only; it cannot end the upstream identity-provider session. Keep the header private to a proxy-isolated backend network and strip client-supplied copies at the proxy. The setting is absent by default, preserving native authentication. Regression tests live in `backend/tests/test_proxy_admin_auth.py`.
 - Username/password + session cookies (30-day, server-side revocable); usernames are case-insensitive everywhere they are typed (sign-in, trip invitations, trusted users), passwords are not
 - TOTP 2FA (enable/disable from Settings; QR code for any authenticator app)
 - Login rate-limit (5/min per IP); TOTP lockout after 5 failures in 15 min

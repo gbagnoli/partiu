@@ -2,7 +2,9 @@
 Application settings loaded from environment variables / .env file.
 """
 
+import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -12,7 +14,47 @@ _ROOT = Path(__file__).parent.parent
 load_dotenv(_ROOT / ".env")
 
 
+@dataclass(frozen=True)
+class ProxyAdminConfig:
+    user_id: int
+    logins: tuple[str, ...]
+
+
+def _proxy_admin_from_env() -> ProxyAdminConfig | None:
+    raw = os.environ.get("PARTIU_PROXY_ADMIN")
+    if raw is None:
+        return None
+    if not raw.strip():
+        raise RuntimeError("PARTIU_PROXY_ADMIN must not be empty when set")
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("PARTIU_PROXY_ADMIN must be a JSON object") from exc
+    if not isinstance(value, dict) or set(value) != {"user_id", "logins"}:
+        raise RuntimeError("PARTIU_PROXY_ADMIN must contain only user_id and logins")
+    user_id, logins = value["user_id"], value["logins"]
+    if (
+        isinstance(user_id, bool)
+        or not isinstance(user_id, int)
+        or not 1 <= user_id <= 9_223_372_036_854_775_807
+    ):
+        raise RuntimeError("PARTIU_PROXY_ADMIN user_id must be a positive SQLite integer")
+    if (
+        not isinstance(logins, list)
+        or not logins
+        or any(not isinstance(login, str) or not login or login.strip() != login for login in logins)
+        or len(set(logins)) != len(logins)
+    ):
+        raise RuntimeError("PARTIU_PROXY_ADMIN logins must be unique, non-empty exact strings")
+    return ProxyAdminConfig(user_id=user_id, logins=tuple(logins))
+
+
 class Settings:
+    PARTIU_PROXY_ADMIN = _proxy_admin_from_env()
+
+    @property
+    def proxy_admin_enabled(self) -> bool:
+        return self.PARTIU_PROXY_ADMIN is not None
     DB_PATH: str = os.getenv("DB_PATH", str(_ROOT / "data" / "partiu.db"))
     DISABLE_SCHEDULER: bool = os.getenv("DISABLE_SCHEDULER", "false").lower() == "true"
     # Test servers only. The E2E suite signs in two dozen accounts and imports

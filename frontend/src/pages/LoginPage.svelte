@@ -21,6 +21,7 @@
   // False when the server takes no password from this visitor (PASSWORD_LOGIN):
   // the provider's button is then the whole page.
   let passwordLogin = $state(true);
+  let proxyAuth = $state(false);
 
   // Where the provider sent the browser back to: `?oidc=done` (signed in) or
   // `?oidc_error=<code>`. Read once, at creation, before anything rewrites it.
@@ -40,6 +41,10 @@
     try {
       const config = await authApi.publicConfig();
       if (config?.demo) demo = config;
+      if (config?.proxy_auth) {
+        proxyAuth = true;
+        passwordLogin = false;
+      }
       if (config?.oidc_enabled) oidcProvider = config.oidc_provider_name || 'SSO';
       // Only ever hidden next to a provider button, so nobody is left without a way in.
       if (oidcProvider && config?.password_login === false) passwordLogin = false;
@@ -199,6 +204,9 @@
   <div class="auth-card">
     <div class="auth-logo">✈</div>
     <h1 class="auth-title">{$t('login.title')}</h1>
+    {#if proxyAuth}
+      <p class="auth-subtitle">Sign in through the gateway with an authorized account.</p>
+    {/if}
 
     {#if step === 'credentials'}
       <p class="auth-subtitle">{$t('login.subtitle')}</p>

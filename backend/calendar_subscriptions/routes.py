@@ -16,7 +16,7 @@ service = CalendarSubscriptionService()
 
 
 def _session_user(request: Request, user=Depends(get_current_user)):
-    if request.cookies.get("session") is None:
+    if request.cookies.get("session") is None and not settings.proxy_admin_enabled:
         raise HTTPException(403, "Sign in with a session to manage calendar feeds")
     return user
 

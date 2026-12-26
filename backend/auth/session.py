@@ -158,6 +158,25 @@ def resolve_user_id(request: Request) -> int:
     Raises a 401 (or a 403 for a key reaching past its scope). Shared by
     ``get_current_user`` and ``/api/auth/me``, which builds its own response.
     """
+    from ..config import settings
+
+    proxy_admin = settings.PARTIU_PROXY_ADMIN
+    if proxy_admin is not None:
+        # This identity is supplied only by the isolated, policy-enforcing proxy.
+        # Native cookies and bearer credentials never select an account here.
+        identities = request.headers.getlist("x-partiu-verified-user")
+        if len(identities) != 1 or identities[0] not in proxy_admin.logins:
+            raise HTTPException(status_code=401, detail="Trusted identity required")
+        from ..database import db_conn
+
+        with db_conn() as conn:
+            row = conn.execute(
+                "SELECT id FROM users WHERE id = ? AND is_admin = 1", (proxy_admin.user_id,)
+            ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=403, detail="Configured shared admin is unavailable")
+        return int(row["id"])
+
     # An explicit Authorization header wins over a cookie, and a bad key is a
     # 401 rather than a fall-back to the cookie: a script that sent a key wants
     # to know the key is wrong, not to act as whoever last signed in here.
@@ -187,6 +206,10 @@ async def get_current_user(request: Request) -> dict:
     if row is None:
         raise HTTPException(status_code=401, detail="User not found")
     user = dict(row)
+    from ..config import settings
+
+    if settings.proxy_admin_enabled and not user["is_admin"]:
+        raise HTTPException(status_code=403, detail="Configured shared admin is unavailable")
     from ..crypto import decrypt
 
     for field in ("gmail_app_password", "immich_api_key"):

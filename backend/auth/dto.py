@@ -79,6 +79,9 @@ class MeResponseDTO(UserResponseDTO):
     # A forecast service is configured (WEATHER_URL): the Today screen shows
     # today's and tomorrow's weather where the traveller sleeps.
     weather: bool = False
+    # Authentication is delegated to a trusted proxy; native sign-out cannot
+    # end that upstream identity session.
+    proxy_auth: bool = False
 
 
 class PublicConfigDTO(BaseModel):
@@ -99,6 +102,7 @@ class PublicConfigDTO(BaseModel):
     # Whether the username and password form works for this visitor (it can
     # depend on where they connect from: backend/auth/password_login.py).
     password_login: bool = True
+    proxy_auth: bool = False
 
 
 class RequiresTwoFADTO(BaseModel):

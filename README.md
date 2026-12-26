@@ -88,6 +88,8 @@ Want to try it before self-hosting? A public demo is available at:
 ### Accounts and security
 - Multi-user, each with their own mailbox, settings and language (English / Portuguese)
 - TOTP two-factor authentication, sign-in rate limiting and an audit log
+- Optional shared admin sign-in through a trusted reverse proxy, mapped to one existing Partiu admin account
+  - Keep the backend reachable only from that proxy, which must replace any client-supplied identity header.
 - Optional sign-in through an OpenID Connect provider (Pocket ID, Authelia, Authentik…), with accounts linked from Settings or made at the first sign-in
 - Personal API keys (read-only or read/write) for scripts and other services
 - A demo mode for public instances

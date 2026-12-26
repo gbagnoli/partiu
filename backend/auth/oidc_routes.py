@@ -25,7 +25,17 @@ from .oidc import FLOW_TTL_SECONDS, OidcError, oidc_service
 from .routes import SECURE_COOKIES, _me_dto, _set_session_cookie
 from .session import create_session_cookie, get_current_user, resolve_user_id
 
-router = APIRouter(prefix="/api/auth/oidc", tags=["auth"])
+
+def _refuse_proxy_oidc() -> None:
+    from ..config import settings
+
+    if settings.proxy_admin_enabled:
+        raise HTTPException(status_code=404, detail="Native sign-in is disabled")
+
+
+router = APIRouter(
+    prefix="/api/auth/oidc", tags=["auth"], dependencies=[Depends(_refuse_proxy_oidc)]
+)
 
 _FLOW_COOKIE = "oidc_flow"
 
