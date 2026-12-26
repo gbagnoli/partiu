@@ -40,6 +40,31 @@ class TestProxyAdminAuth:
         )
         assert response.status_code == 200
         assert response.json()["id"] == user_id
+        matching_pair = client.get(
+            "/api/auth/me",
+            headers={
+                "X-Partiu-Verified-User": "one@example.org",
+                "X-Skillet-User": "one@example.org",
+            },
+        )
+        assert matching_pair.status_code == 200
+        conflict = client.get(
+            "/api/auth/me",
+            headers={
+                "X-Partiu-Verified-User": "one@example.org",
+                "X-Skillet-User": "two@example.org",
+            },
+        )
+        assert conflict.status_code == 401
+        duplicate_skillet = client.get(
+            "/api/auth/me",
+            headers=[
+                ("X-Partiu-Verified-User", "one@example.org"),
+                ("X-Skillet-User", "one@example.org"),
+                ("X-Skillet-User", "one@example.org"),
+            ],
+        )
+        assert duplicate_skillet.status_code == 401
         assert client.post(
             "/api/auth/login", json={"username": "admin", "password": "password123"}
         ).status_code == 404

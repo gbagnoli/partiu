@@ -167,6 +167,14 @@ def resolve_user_id(request: Request) -> int:
         identities = request.headers.getlist("x-partiu-verified-user")
         if len(identities) != 1 or identities[0] not in proxy_admin.logins:
             raise HTTPException(status_code=401, detail="Trusted identity required")
+        # Older Caddy releases only overwrite X-Skillet-User. During a mixed
+        # rollout, bind the Partiu claim to that already-verified identity so a
+        # third approved viewer cannot submit a second, forged claim beside it.
+        skillet_identities = request.headers.getlist("x-skillet-user")
+        if skillet_identities and (
+            len(skillet_identities) != 1 or skillet_identities[0] != identities[0]
+        ):
+            raise HTTPException(status_code=401, detail="Conflicting trusted identities")
         from ..database import db_conn
 
         with db_conn() as conn:
