@@ -2,7 +2,7 @@
   /* Booking emails the sync could not read (backend/email_review). Each shows
    * what was found in it — chips to click into the form — and the lines those
    * values came from. "Create trip" opens a leg form to fill by hand; "Fill
-   * with AI" (when Ollama is set up) asks the LLM for a draft of the same
+   * with AI" (when an email parser is configured) asks the LLM for a draft of the same
    * form. Nothing is saved until "Import". */
   import { emailReviewApi, ApiError, type ReviewCandidate, type ReviewLeg } from '../api/client';
   import TopNav from '../components/TopNav.svelte';

@@ -56,6 +56,182 @@ class TestSchema:
         for field in ("flight_number", "dep_airport", "arr_airport", "dep_date"):
             assert field in required
 
+    def test_openai_schema_requires_every_object_field_and_rejects_extras(self):
+        from backend.integrations.llm.parser import _strict_flight_schema
+
+        schema = _strict_flight_schema()
+        assert schema["additionalProperties"] is False
+        assert set(schema["required"]) == set(schema["properties"])
+        flight = schema["properties"]["flights"]["items"]
+        assert flight["additionalProperties"] is False
+        assert set(flight["required"]) == set(flight["properties"])
+        assert flight["properties"]["seat"]["type"] == ["string", "null"]
+
+
+def _enable_email_openai(monkeypatch, **extra):
+    monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
+    monkeypatch.setenv("AI_SUGGESTIONS_PROVIDER", "openai")
+    monkeypatch.setenv("AI_SUGGESTIONS_MODEL", "gpt-test-model")
+    monkeypatch.setenv("AI_SUGGESTIONS_API_KEY", "synthetic-openai-key")
+    monkeypatch.delenv("AI_SUGGESTIONS_BASE_URL", raising=False)
+    for key, value in extra.items():
+        monkeypatch.setenv(key, value)
+
+
+def _httpx_answer(data):
+    from unittest.mock import MagicMock
+
+    response = MagicMock()
+    response.status_code = 200
+    response.json.return_value = {
+        "choices": [
+            {
+                "message": {"content": json.dumps(data)},
+                "finish_reason": "stop",
+            }
+        ]
+    }
+    return response
+
+
+class TestOpenAIEmailParser:
+    def test_openai_uses_shared_official_suggestions_config(self, monkeypatch):
+        from backend.integrations.llm.parser import email_openai_config, llm_available
+
+        _enable_email_openai(monkeypatch)
+        config = email_openai_config()
+        assert config is not None
+        assert config.provider == "openai"
+        assert config.model == "gpt-test-model"
+        assert config.api_key == "synthetic-openai-key"
+        assert config.base_url == "https://api.openai.com/v1"
+        assert llm_available()
+
+    @pytest.mark.parametrize("provider", ["", "ollama", "openai-compatible", "unknown"])
+    def test_explicit_non_openai_provider_fails_closed_without_ollama(self, monkeypatch, provider):
+        from backend.integrations.llm import parser
+
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", provider)
+        monkeypatch.setenv("OLLAMA_URL", "http://ollama.example.invalid")
+        monkeypatch.setenv("AI_SUGGESTIONS_PROVIDER", "openai")
+        monkeypatch.setenv("AI_SUGGESTIONS_MODEL", "gpt-test-model")
+        monkeypatch.setenv("AI_SUGGESTIONS_API_KEY", "synthetic-openai-key")
+        assert not parser.llm_available()
+        with patch.object(parser, "_call_ollama") as ollama:
+            assert parser.llm_extract_flights(_email(body="Voo 4849")) == []
+        ollama.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "suggestion_values",
+        [
+            {"AI_SUGGESTIONS_PROVIDER": "openai-compatible", "AI_SUGGESTIONS_BASE_URL": "https://router.invalid/v1"},
+            {"AI_SUGGESTIONS_PROVIDER": "openai", "AI_SUGGESTIONS_BASE_URL": "https://proxy.invalid/v1"},
+            {"AI_SUGGESTIONS_PROVIDER": "openai", "AI_SUGGESTIONS_API_KEY": ""},
+            {"AI_SUGGESTIONS_PROVIDER": "openai", "AI_SUGGESTIONS_MODEL": ""},
+        ],
+    )
+    def test_shared_nonofficial_or_incomplete_config_fails_closed(self, monkeypatch, suggestion_values):
+        from backend.integrations.llm import parser
+
+        _enable_email_openai(monkeypatch)
+        for key in ("AI_SUGGESTIONS_PROVIDER", "AI_SUGGESTIONS_BASE_URL", "AI_SUGGESTIONS_API_KEY", "AI_SUGGESTIONS_MODEL"):
+            if key not in suggestion_values:
+                continue
+            monkeypatch.setenv(key, suggestion_values[key])
+        assert parser.email_openai_config() is None
+        assert not parser.llm_available()
+
+    def test_absent_email_provider_keeps_ollama_and_no_model_means_off(self, monkeypatch):
+        from backend.integrations.llm import parser
+
+        monkeypatch.delenv("AI_EMAIL_PROVIDER", raising=False)
+        monkeypatch.setattr("backend.config.settings.OLLAMA_URL", "")
+        with patch.object(parser, "_call_ollama") as ollama:
+            assert not parser.llm_available()
+            assert parser.llm_extract_flights(_email(body="Voo 4849")) == []
+        ollama.assert_not_called()
+
+    def test_openai_call_uses_strict_prompt_and_grounded_result(self, monkeypatch):
+        from backend.integrations.ai import client
+        from backend.integrations.llm import parser
+
+        _enable_email_openai(monkeypatch)
+        answer = {
+            "has_flight": True,
+            "booking_reference": "TESTR5",
+            "flights": [
+                {
+                    "flight_number": "AD4849",
+                    "dep_airport": "VCP",
+                    "arr_airport": "FLN",
+                    "dep_datetime": "2026-03-02T13:20:00",
+                    "arr_datetime": "2026-03-02T14:45:00",
+                    "dep_date": "2026-03-02",
+                    "airline_name": "Azul",
+                    "airline_code": "AD",
+                    "passenger_name": "JANE SMITH",
+                    "seat": None,
+                    "cabin_class": None,
+                }
+            ],
+        }
+        with patch.object(client.httpx, "post", return_value=_httpx_answer(answer)) as post:
+            result = parser.llm_extract_flights(
+                _email(body="Flight 4849 from VCP to FLN on 2026-03-02 at 13:20 and 14:45")
+            )
+
+        assert len(result) == 1
+        assert result[0]["flight_number"] == "AD4849"
+        assert result[0]["departure_airport"] == "VCP"
+        assert result[0]["arrival_airport"] == "FLN"
+        payload = post.call_args.kwargs["json"]
+        assert payload["max_tokens"] == 2048
+        assert payload["messages"][0]["content"] == parser._PROMPT_SYSTEM
+        strict = payload["response_format"]["json_schema"]["schema"]
+        assert strict["additionalProperties"] is False
+        assert set(strict["required"]) == set(strict["properties"])
+
+    def test_openai_provider_failure_uses_draft_unreachable_semantics(self, monkeypatch):
+        import httpx
+
+        from backend.integrations.ai import client
+        from backend.integrations.llm import parser
+
+        _enable_email_openai(monkeypatch)
+        with patch.object(client.httpx, "post", side_effect=httpx.ConnectError("synthetic outage")):
+            with pytest.raises(parser.LlmUnreachableError) as error:
+                parser.llm_draft_flights(_email(body="Flight 4849 VCP FLN"))
+        assert "synthetic-openai-key" not in str(error.value)
+
+    @pytest.mark.parametrize("status", [401, 404, 429])
+    def test_openai_http_failures_are_retryable_without_details(self, monkeypatch, status):
+        import httpx
+
+        from backend.integrations.ai import client
+        from backend.integrations.llm import parser
+
+        _enable_email_openai(monkeypatch)
+        response = httpx.Response(
+            status,
+            content=b"synthetic-private-provider-response",
+            request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions"),
+        )
+        with patch.object(client.httpx, "post", return_value=response):
+            with pytest.raises(parser.LlmUnreachableError) as error:
+                parser.llm_draft_flights(_email(body="synthetic-private-mail-body"))
+        assert "synthetic-openai-key" not in str(error.value)
+        assert "synthetic-private-provider-response" not in str(error.value)
+        assert "synthetic-private-mail-body" not in str(error.value)
+
+    def test_malformed_openai_answer_is_empty_and_not_logged(self, monkeypatch, caplog):
+        from backend.integrations.ai import client
+        from backend.integrations.llm import parser
+
+        _enable_email_openai(monkeypatch)
+        with patch.object(client.httpx, "post", return_value=_httpx_answer({"unexpected": "private"})):
+            assert parser.llm_extract_flights(_email(body="Flight 4849 VCP FLN")) == []
+        assert "private" not in caplog.text
+
 
 class TestRequest:
     def _payload(self, **kwargs):

@@ -573,12 +573,13 @@ export interface VersionInfo {
  * Carries no key material by design — only whether something is set and which
  * environment variable sets it. `state` distinguishes Photon's three cases,
  * where a plain configured/not answer would report the out-of-the-box public
- * instance as a deliberate choice.
+ * instance as a deliberate choice. The email parser state also names its
+ * selected provider (local Ollama or hosted OpenAI).
  */
 export interface IntegrationStatus {
   key: string;
   configured: boolean;
-  state: 'set' | 'unset' | 'public_instance' | 'self_hosted' | 'disabled';
+  state: 'set' | 'unset' | 'public_instance' | 'self_hosted' | 'disabled' | 'ollama' | 'openai';
   env_var: string | null;
 }
 

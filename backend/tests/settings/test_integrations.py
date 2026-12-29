@@ -49,6 +49,37 @@ class TestStatuses:
         assert aviationstack.configured is True
         assert aviationstack.state == "set"
 
+
+    def test_email_parser_reports_local_ollama_provider(self, monkeypatch):
+        from backend.settings import integrations
+
+        monkeypatch.delenv("AI_EMAIL_PROVIDER", raising=False)
+        with patch.object(integrations.settings, "OLLAMA_URL", "http://ollama:11434"):
+            status = _by_key(integration_statuses())["ollama"]
+
+        assert (status.configured, status.state, status.env_var) == (True, "ollama", "OLLAMA_URL")
+
+    def test_email_parser_reports_explicit_openai_provider(self, monkeypatch):
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
+        monkeypatch.setenv("AI_SUGGESTIONS_PROVIDER", "openai")
+        monkeypatch.setenv("AI_SUGGESTIONS_MODEL", "test-model")
+        monkeypatch.setenv("AI_SUGGESTIONS_API_KEY", "do-not-return")
+        monkeypatch.delenv("AI_SUGGESTIONS_BASE_URL", raising=False)
+
+        status = _by_key(integration_statuses())["ollama"]
+
+        assert (status.configured, status.state, status.env_var) == (True, "openai", "AI_EMAIL_PROVIDER")
+        assert "do-not-return" not in repr(status)
+
+    def test_invalid_email_provider_flag_disables_fallback(self, monkeypatch):
+        from backend.settings import integrations
+
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", "other")
+        with patch.object(integrations.settings, "OLLAMA_URL", "http://ollama:11434"):
+            status = _by_key(integration_statuses())["ollama"]
+
+        assert (status.configured, status.state, status.env_var) == (False, "unset", "AI_EMAIL_PROVIDER")
+
     def test_no_key_value_is_ever_exposed(self):
         """The whole point of reporting `configured` rather than the value."""
         from backend.settings import integrations

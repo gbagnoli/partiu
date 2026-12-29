@@ -50,6 +50,12 @@ os.environ["PASSWORD_LOGIN_NETWORKS"] = (
 ROOT = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
+# Load dotenv before removing the opt-in so a developer's .env cannot select
+# hosted email parsing in tests. Tests enable providers with synthetic settings.
+import backend.config  # noqa: E402, F401
+
+os.environ.pop("AI_EMAIL_PROVIDER", None)
+
 # Disable rate limiting before route modules are first imported.
 import backend.limiter as _limiter_mod  # noqa: E402
 

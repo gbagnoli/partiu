@@ -10,7 +10,7 @@ From the review page the traveller can:
 
 * **import** it — the legs they confirm are created as flights through the
   normal path (times as local time at each airport) and grouped into a trip;
-* ask the **LLM for a draft** of those legs, on demand, when Ollama is set up.
+* ask the **LLM for a draft** of those legs, on demand, when an email parser is configured.
   Nothing is saved from a draft until the traveller confirms it;
 * **dismiss** it, or **ignore its sender** (dismisses that sender's pending
   mail and keeps future mail from it off the list).

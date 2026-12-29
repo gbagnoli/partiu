@@ -23,7 +23,7 @@ class CandidateDTO(BaseModel):
 
 class CandidateListDTO(BaseModel):
     items: list[CandidateDTO]
-    # Whether "Fill with AI" can be offered (Ollama configured).
+    # Whether "Fill with AI" can be offered (the selected email parser is configured).
     ai_available: bool
 
 

@@ -5,7 +5,11 @@ from unittest.mock import MagicMock, patch
 
 class TestStartScheduler:
     def setup_method(self):
+        # Import pipeline before scheduler tests patch database settings. Its
+        # ``from ..database import get_global_setting`` must retain the real
+        # function after those short-lived scheduler-only patches are removed.
         import backend.scheduler as sched_mod
+        import backend.sync.pipeline  # noqa: F401
 
         sched_mod._scheduler = None
 
@@ -31,13 +35,35 @@ class TestStartScheduler:
         monkeypatch.setattr(cfg.settings, "DISABLE_SCHEDULER", False)
         mock_sched = MagicMock()
         mock_sched.running = False
-        with patch("backend.scheduler.BackgroundScheduler", return_value=mock_sched):
-            with patch("backend.database.get_global_setting", return_value="10"):
-                from backend.scheduler import start_scheduler
+        with (
+            patch("backend.integrations.llm.parser.llm_available", return_value=False),
+            patch("backend.scheduler.BackgroundScheduler", return_value=mock_sched),
+            patch("backend.database.get_global_setting", return_value="10"),
+        ):
+            from backend.scheduler import start_scheduler
 
-                start_scheduler()
+            start_scheduler()
         mock_sched.start.assert_called_once()
         assert mock_sched.add_job.call_count == 4
+
+    def test_schedules_route_refresh_for_any_configured_email_parser(self, test_db, monkeypatch):
+        import backend.config as cfg
+
+        monkeypatch.setattr(cfg.settings, "DISABLE_SCHEDULER", False)
+        mock_sched = MagicMock()
+        mock_sched.running = False
+        with (
+            patch("backend.integrations.llm.parser.llm_available", return_value=True),
+            patch("backend.scheduler.BackgroundScheduler", return_value=mock_sched),
+            patch("backend.database.get_global_setting", return_value="10"),
+        ):
+            from backend.scheduler import start_scheduler
+
+            start_scheduler()
+
+        ids = [call.kwargs.get("id") for call in mock_sched.add_job.call_args_list]
+        assert "flight_routes_refresh" in ids
+        mock_sched.start.assert_called_once()
 
     def test_uses_sync_interval_from_settings(self, test_db, monkeypatch):
         import backend.config as cfg

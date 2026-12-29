@@ -665,7 +665,7 @@ def _process_emails(
     """Parse a list of EmailMessage objects and persist flights to the DB.
 
     Args:
-        use_llm: When True and Ollama is configured, try the LLM extractor
+        use_llm: When True and an email fallback provider is configured, try the LLM extractor
                  immediately after rule-based + PDF parsing fail, instead of
                  deferring to the failed-email queue.  False for
                  anything that reads the whole lookback window (first sync,
@@ -843,7 +843,7 @@ def _process_emails(
             # anything else is better left to the LLM, which at least knows when
             # it doesn't know.
 
-            # --- LLM fallback (incremental sync only, when Ollama is available) ---
+            # --- LLM fallback (incremental sync only, when configured) ---
             # A mailbox sync looks back a day, and a mail nothing could read is
             # never marked processed, so without the ledger (llm_attempts) the
             # same unreadable mail went back to the model on every sync for a

@@ -1,9 +1,10 @@
 """A provider-neutral "ask a model for JSON" client.
 
 Partiu does not tie a feature to one AI vendor. A feature reads its own block of
-environment variables (``AI_SUGGESTIONS_*`` today, ``AI_EMAIL_*`` later) and gets
-back an :class:`AiConfig`; :func:`complete_json` sends one question and returns
-the answer as a dict that already matches the JSON schema it was given.
+environment variables and gets back an :class:`AiConfig`; :func:`complete_json`
+sends one question and returns the answer as a dict that matches the JSON schema
+it was given. Email parsing can explicitly reuse the planner's native OpenAI
+configuration without introducing a second key or model setting.
 
 Two adapters cover every provider:
 

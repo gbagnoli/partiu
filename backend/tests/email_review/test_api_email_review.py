@@ -55,6 +55,20 @@ class TestEmailReviewApi:
         r = auth_client.post(f"/api/email-review/{cid}/import", json={"legs": [leg]})
         assert r.status_code == 422
 
+    def test_draft_availability_uses_the_selected_email_parser(
+        self, test_db, auth_client, monkeypatch
+    ):
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
+        monkeypatch.setenv("AI_SUGGESTIONS_PROVIDER", "openai")
+        monkeypatch.setenv("AI_SUGGESTIONS_MODEL", "test-model")
+        monkeypatch.setenv("AI_SUGGESTIONS_API_KEY", "private-value")
+        monkeypatch.setenv("AI_SUGGESTIONS_BASE_URL", "https://api.openai.com/v1")
+
+        body = auth_client.get("/api/email-review").json()
+
+        assert body["ai_available"] is True
+        assert "private-value" not in str(body)
+
     def test_draft_without_an_llm_is_409(self, test_db, auth_client):
         cid = _offer(test_db, auth_client)
         with patch("backend.integrations.llm.parser.llm_available", return_value=False):
@@ -74,6 +88,7 @@ class TestEmailReviewApi:
             r = auth_client.post(f"/api/email-review/{cid}/draft")
         assert r.status_code == 503
         assert r.json()["detail"]["error"] == "ai_unreachable"
+        assert "Ollama" not in r.json()["detail"]["message"]
 
     def test_importing_twice_is_409(self, test_db, auth_client):
         cid = _offer(test_db, auth_client)

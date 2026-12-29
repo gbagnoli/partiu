@@ -30,6 +30,35 @@ test('the integrations panel reports KDE Itinerary', async ({ page }) => {
   await expect(row).toBeVisible({ timeout: 15000 });
 });
 
+test.describe('hosted email parsing', () => {
+  // A service worker can satisfy the integrations request before page.route.
+  test.use({ serviceWorkers: 'block' });
+
+  test('the email fallback identifies the opted-in OpenAI provider and data path', async ({ page }) => {
+    await signInPage(page, USER, PASS);
+    await page.route('**/api/settings/admin/integrations', (route) =>
+      route.fulfill({
+        status: 200,
+        json: [
+          {
+            key: 'ollama',
+            configured: true,
+            state: 'openai',
+            env_var: 'AI_EMAIL_PROVIDER',
+          },
+        ],
+      }),
+    );
+
+    await page.goto('/#/settings');
+    const row = page.locator('.integration-row', { hasText: /Email booking parser/ });
+    await expect(row).toBeVisible({ timeout: 15000 });
+    await expect(row).toContainText('OpenAI');
+    await expect(row).toContainText('AI_EMAIL_PROVIDER=openai');
+    await expect(row).toContainText('that email is sent to OpenAI');
+  });
+});
+
 test('the blocked-sender list is gone', async ({ page }) => {
   await signInPage(page, USER, PASS);
   const res = await page.request.get('/api/settings/admin/non-flight-domains');

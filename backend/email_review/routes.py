@@ -70,8 +70,8 @@ def draft(candidate_id: str, user: dict = Depends(get_current_user)):
             status_code=503,
             detail={
                 "error": "ai_unreachable",
-                "message": "The AI could not be reached. Check that Ollama is running, "
-                "or fill in the form yourself.",
+                "message": "The configured email AI could not be reached. Check the email "
+                "parser provider configuration, or fill in the form yourself.",
             },
         )
 

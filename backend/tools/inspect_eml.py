@@ -14,6 +14,7 @@ from __future__ import annotations
 import email as _email_lib
 import email.utils as _eu
 import glob
+import os
 import sys
 from pathlib import Path
 
@@ -124,15 +125,18 @@ def _inspect(path: Path) -> None:
         else:
             print("  [Step 3] No usable schema.org FlightReservation markup")
 
-    # Step 4: LLM fallback
+    # Step 4: local-only LLM fallback. The full pipeline may explicitly use a
+    # hosted email provider; this CLI must never send a local .eml to it.
     if not flights_data:
-        if llm_available():
-            print("  [Step 4] Trying LLM fallback (Ollama)...")
+        if "AI_EMAIL_PROVIDER" in os.environ:
+            print("  [Step 4] Hosted email AI is configured; local-only CLI is skipping the LLM.")
+        elif llm_available():
+            print("  [Step 4] Trying local LLM fallback (Ollama)...")
             flights_data = llm_extract_flights(email_msg)
             if flights_data:
-                step_name = "LLM (Ollama)"
+                step_name = "LLM (local Ollama)"
         else:
-            print("  [Step 4] LLM not configured (OLLAMA_URL not set) — skipping")
+            print("  [Step 4] Local LLM not configured (OLLAMA_URL not set) — skipping")
 
     _section("RESULT")
 

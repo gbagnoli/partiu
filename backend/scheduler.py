@@ -69,9 +69,11 @@ def start_scheduler():
     )
 
     # Known flight routes, for turning a reversed LLM leg around. Only worth a
-    # download when the LLM fallback is on; weekly, counted from the last
+    # download when the email fallback is on; weekly, counted from the last
     # successful refresh so frequent restarts neither skip nor repeat it.
-    if settings.OLLAMA_URL:
+    from .integrations.llm.parser import llm_available
+
+    if llm_available():
         _scheduler.add_job(
             refresh_routes,
             trigger=IntervalTrigger(days=7),
