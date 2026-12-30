@@ -3,7 +3,7 @@ name: Build & Push Docker Image
 on:
   push:
     branches:
-      - feat/calendar-subscriptions
+      - deploy
     tags:
       - 'v*'
   workflow_dispatch:
@@ -37,11 +37,11 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=calendar-subscriptions,enable=${{ github.ref == 'refs/heads/feat/calendar-subscriptions' }}
-            type=sha,format=long,enable=${{ github.ref == 'refs/heads/feat/calendar-subscriptions' }}
+            type=raw,value=calendar-subscriptions,enable=${{ github.ref == 'refs/heads/deploy' }}
+            type=sha,format=long,enable=${{ github.ref == 'refs/heads/deploy' }}
             type=semver,pattern={{version}},enable=${{ github.ref_type == 'tag' }}
             type=semver,pattern={{major}}.{{minor}},enable=${{ github.ref_type == 'tag' }}
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/feat/calendar-subscriptions' || github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/deploy' || github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
