@@ -13,9 +13,9 @@ Two adapters cover every provider:
   construction.
 * the OpenAI chat-completions shape — ``openai``, ``ollama`` and
   ``openai-compatible`` (OpenRouter, Groq, Mistral, Gemini, LM Studio, vLLM…).
-  ``openai`` and ``ollama`` only differ in the default address. The answer is
-  asked for with a ``json_schema`` response format, and the result is parsed
-  and checked here, because not every server enforces the schema.
+  OpenAI uses ``max_completion_tokens``; Ollama and compatible servers retain
+  ``max_tokens``. We request ``json_schema`` and check the result here because
+  some servers do not enforce the schema.
 
 Nothing here retries a bad answer or second-guesses its content: the caller
 decides what an answer may contain (see ``suggestions/service.py``).
@@ -146,6 +146,25 @@ def _anthropic(config: AiConfig, system: str, user: str, schema: dict, max_token
     return _parse_object(text)
 
 
+def _openai_error_param(response: httpx.Response) -> str:
+    """Only expose known parameter names. A provider message may echo travel data."""
+    try:
+        param = response.json()["error"]["param"]
+    except (ValueError, KeyError, TypeError):
+        return "unknown"
+    if param in (
+        "max_tokens",
+        "max_completion_tokens",
+        "model",
+        "messages",
+        "response_format",
+        "response_format.type",
+        "response_format.json_schema.schema",
+    ):
+        return param
+    return "unknown"
+
+
 def _openai_compatible(
     config: AiConfig, system: str, user: str, schema: dict, max_tokens: int
 ) -> dict:
@@ -157,9 +176,12 @@ def _openai_compatible(
     headers = {"Content-Type": "application/json"}
     if config.api_key:
         headers["Authorization"] = f"Bearer {config.api_key}"
+    # OpenAI counts reasoning and visible output together. Other servers can
+    # still require the older wire name for the same caller-supplied budget.
+    limit_field = "max_completion_tokens" if config.provider == "openai" else "max_tokens"
     body = {
         "model": config.model,
-        "max_tokens": max_tokens,
+        limit_field: max_tokens,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
@@ -174,13 +196,21 @@ def _openai_compatible(
             f"{base}/chat/completions", json=body, headers=headers, timeout=config.timeout
         )
         if response.status_code == 400:
-            # Some compatible servers know JSON mode but not schemas.
-            body["response_format"] = {"type": "json_object"}
+            # Only a format rejection can be fixed by weakening the response
+            # format. Some compatible servers give no parameter in a 400.
+            if config.provider == "openai":
+                param = _openai_error_param(response)
+                if param not in ("response_format", "response_format.type"):
+                    raise AiNotConfiguredError(f"OpenAI rejected the request (400, parameter: {param})")
+            body = {**body, "response_format": {"type": "json_object"}}
             response = httpx.post(
                 f"{base}/chat/completions", json=body, headers=headers, timeout=config.timeout
             )
     except httpx.HTTPError as e:
         raise AiUnreachableError(f"The AI provider is unavailable: {e}") from e
+    if response.status_code == 400 and config.provider == "openai":
+        param = _openai_error_param(response)
+        raise AiNotConfiguredError(f"OpenAI rejected the request (400, parameter: {param})")
     if response.status_code in (401, 403):
         raise AiUnreachableError("The AI provider refused the API key")
     if response.status_code == 404:

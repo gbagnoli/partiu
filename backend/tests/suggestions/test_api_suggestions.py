@@ -104,6 +104,41 @@ class TestOff:
 
 
 class TestSuggest:
+    def test_openai_suggest_uses_the_completion_budget_and_keeps_the_schema(
+        self, auth_client, ai_on, monkeypatch
+    ):
+        import json
+
+        import httpx
+
+        from backend.integrations.ai import client
+
+        monkeypatch.setenv("AI_SUGGESTIONS_PROVIDER", "openai")
+        monkeypatch.setenv("AI_SUGGESTIONS_MODEL", "gpt-test-model")
+        trip_id, stop_id = _trip_with_stop(auth_client)
+
+        def reply(url, **kwargs):
+            payload = kwargs["json"]
+            if "max_tokens" in payload:
+                return httpx.Response(400, json={"error": {"param": "max_tokens"}})
+            assert payload["max_completion_tokens"] == 4000
+            assert payload["response_format"]["type"] == "json_schema"
+            assert payload["response_format"]["json_schema"]["strict"]
+            choice = {"message": {"content": json.dumps(ANSWER)}, "finish_reason": "stop"}
+            return httpx.Response(200, json={"choices": [choice]})
+
+        with (
+            patch("backend.suggestions.service.complete_json", client.complete_json),
+            patch.object(client.httpx, "post", side_effect=reply) as post,
+        ):
+            result = auth_client.post(
+                f"/api/trips/{trip_id}/plan/suggestions", json={"stop_id": stop_id}
+            )
+
+        assert result.status_code == 200
+        assert result.json()["suggestions"][0]["title"] == "Time Out Market"
+        post.assert_called_once()
+
     def test_cards_come_back_without_a_single_map_lookup(self, auth_client, ai_on):
         trip_id, stop_id = _trip_with_stop(auth_client)
         auth_client.post(f"/api/trips/{trip_id}/plan/items", json={"title": "Belém Tower"})

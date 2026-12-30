@@ -123,6 +123,8 @@ class TestOpenAiCompatible:
             assert complete_json(config, system="s", user="u", schema=SCHEMA) == {"a": 2}
         url = post.call_args.args[0]
         assert url == "http://box:11434/v1/chat/completions"
+        assert post.call_args.kwargs["json"]["max_tokens"] == 4000
+        assert "max_completion_tokens" not in post.call_args.kwargs["json"]
         assert "Authorization" not in post.call_args.kwargs["headers"]
         assert post.call_args.kwargs["json"]["response_format"]["type"] == "json_schema"
 
@@ -131,8 +133,34 @@ class TestOpenAiCompatible:
         replies = [self._response(400, content=""), self._response()]
         with patch.object(ai.httpx, "post", side_effect=replies) as post:
             assert complete_json(config, system="s", user="u", schema=SCHEMA) == {"a": 2}
+        assert post.call_args.kwargs["json"]["max_tokens"] == 4000
         assert post.call_args.kwargs["json"]["response_format"] == {"type": "json_object"}
         assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer k"
+
+    def test_openai_retries_only_the_response_format_when_it_is_unsupported(self):
+        config = _config("openai", base_url="https://api.openai.com/v1")
+        reject = httpx.Response(400, json={"error": {"param": "response_format"}})
+        with patch.object(ai.httpx, "post", side_effect=[reject, self._response()]) as post:
+            assert complete_json(config, system="s", user="u", schema=SCHEMA, max_tokens=1500) == {"a": 2}
+        assert [c.kwargs["json"]["response_format"]["type"] for c in post.call_args_list] == [
+            "json_schema", "json_object"
+        ]
+        for call in post.call_args_list:
+            assert call.kwargs["json"]["max_completion_tokens"] == 1500
+            assert "max_tokens" not in call.kwargs["json"]
+
+    @pytest.mark.parametrize("param", ["max_tokens", "private-value", None])
+    def test_openai_does_not_retry_other_request_errors_or_disclose_the_body(self, param):
+        config = _config("openai", base_url="https://api.openai.com/v1")
+        reject = httpx.Response(400, json={"error": {"param": param, "message": "private-data"}})
+        with patch.object(ai.httpx, "post", return_value=reject) as post, pytest.raises(
+            AiNotConfiguredError
+        ) as error:
+            complete_json(config, system="s", user="u", schema=SCHEMA)
+        post.assert_called_once()
+        assert "private" not in str(error.value)
+        if param == "max_tokens":
+            assert "max_tokens" in str(error.value)
 
     def test_a_fenced_answer_is_still_read(self):
         config = _config("openai", base_url="https://api.openai.com/v1")

@@ -185,7 +185,8 @@ class TestOpenAIEmailParser:
         assert result[0]["departure_airport"] == "VCP"
         assert result[0]["arrival_airport"] == "FLN"
         payload = post.call_args.kwargs["json"]
-        assert payload["max_tokens"] == 2048
+        assert payload["max_completion_tokens"] == 2048
+        assert "max_tokens" not in payload
         assert payload["messages"][0]["content"] == parser._PROMPT_SYSTEM
         strict = payload["response_format"]["json_schema"]["schema"]
         assert strict["additionalProperties"] is False
