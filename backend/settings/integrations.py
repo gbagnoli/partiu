@@ -88,6 +88,16 @@ def _ai_suggestions_status() -> IntegrationStatus:
     )
 
 
+def _ai_email_status() -> IntegrationStatus:
+    """Email parsing uses a separate provider block, with legacy Ollama fallback."""
+    from ..integrations.llm.provider import email_ai_mode, email_provider_config
+
+    mode = email_ai_mode()
+    configured = email_provider_config() is not None
+    state = "disabled" if mode == "disabled" else ("set" if configured else "unset")
+    return IntegrationStatus("ai_email", configured, state, "AI_EMAIL_PROVIDER")
+
+
 def integration_statuses() -> list[IntegrationStatus]:
     """Every optional integration, in the order the Settings panel shows them."""
     return [
@@ -118,6 +128,7 @@ def integration_statuses() -> list[IntegrationStatus]:
         ),
         _kitinerary_status(),
         _ai_suggestions_status(),
+        _ai_email_status(),
         IntegrationStatus(
             "ollama",
             bool(settings.OLLAMA_URL),

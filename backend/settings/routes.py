@@ -11,6 +11,8 @@ from . import settings_service
 from .dto import (
     AirportCountDTO,
     AirportReloadDTO,
+    EmailAiPreferenceDTO,
+    EmailAiPreferenceUpdateDTO,
     IntegrationStatusDTO,
     OkMessageDTO,
     SettingsDTO,
@@ -103,6 +105,36 @@ def list_integrations(user: dict = Depends(require_admin)):
         IntegrationStatusDTO(key=s.key, configured=s.configured, state=s.state, env_var=s.env_var)
         for s in integration_statuses()
     ]
+
+
+@router.get("/email-ai", response_model=EmailAiPreferenceDTO)
+def get_email_ai_preference(user: dict = Depends(get_current_user)):
+    from ..integrations.llm.provider import email_ai_consent, email_ai_mode, email_provider_config
+
+    return EmailAiPreferenceDTO(
+        configured=email_provider_config() is not None,
+        consent=email_ai_consent(user["id"]),
+        mode=email_ai_mode(),
+    )
+
+
+@router.put("/email-ai", response_model=EmailAiPreferenceDTO)
+def update_email_ai_preference(
+    body: EmailAiPreferenceUpdateDTO, user: dict = Depends(get_current_user)
+):
+    from ..integrations.llm.provider import (
+        email_ai_consent,
+        email_ai_mode,
+        email_provider_config,
+        set_email_ai_consent,
+    )
+
+    set_email_ai_consent(user["id"], body.consent)
+    return EmailAiPreferenceDTO(
+        configured=email_provider_config() is not None,
+        consent=email_ai_consent(user["id"]),
+        mode=email_ai_mode(),
+    )
 
 
 @router.post("/airports/reload", response_model=AirportReloadDTO)

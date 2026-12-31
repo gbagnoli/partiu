@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import urllib.error
 import urllib.request
@@ -110,7 +111,20 @@ from ...utils import FLIGHT_NUMBER_RE as _FN_RE  # noqa: E402
 
 
 def llm_available() -> bool:
-    """Return True if Ollama is configured (OLLAMA_URL is set)."""
+    """Return whether the legacy automatic Ollama fallback is configured.
+
+    Explicit AI_EMAIL configuration belongs to the opt-in manual review flow;
+    it must never fall through to automatic parsing and bypass per-user consent.
+    """
+    if "AI_EMAIL_PROVIDER" in os.environ or os.getenv(
+        "AI_EMAIL_USE_SUGGESTIONS_CREDENTIALS", ""
+    ).lower() in {"1", "true", "yes"}:
+        return False
+    if "AI_EMAIL_MODE" in os.environ and os.getenv("AI_EMAIL_MODE", "").strip().lower() in {
+        "disabled",
+        "manual",
+    }:
+        return False
     from ...config import settings
 
     return bool(settings.OLLAMA_URL)

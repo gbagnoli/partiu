@@ -80,6 +80,14 @@ class TestRequest:
         prompt = call.call_args.args[0]
         assert "Email date: 2025-11-03" in prompt
 
+    def test_explicit_email_provider_never_uses_automatic_legacy_parser(self, monkeypatch):
+        from backend.integrations.llm.parser import llm_available
+
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
+        monkeypatch.setenv("AI_EMAIL_MODE", "review")
+        with patch("backend.config.settings.OLLAMA_URL", "http://legacy-ollama:11434"):
+            assert llm_available() is False
+
 
 class TestAnswerRepair:
     def test_digits_only_flight_number_gets_the_airline_code(self):
@@ -93,6 +101,36 @@ class TestAnswerRepair:
     def test_digits_without_airline_code_still_fail_validation(self):
         flights, _ = _run(_answer(flight_number="4849", airline_code=None))
         assert flights == []
+
+
+class TestTruncatedProviderRetry:
+    def test_truncated_openai_answer_is_retried_once(self):
+        """A length stop is recoverable: the bounded second request gets a larger cap."""
+        from backend.integrations.ai.client import AiBadAnswerError
+        from backend.integrations.llm import provider
+
+        calls = []
+
+        def complete(config, **kwargs):
+            calls.append(kwargs["max_tokens"])
+            if len(calls) == 1:
+                raise AiBadAnswerError("The answer was cut off")
+            return {"has_flight": False}, {"input_tokens": 9, "output_tokens": 2}
+
+        with (
+            patch.object(provider, "email_provider_config", return_value=object()),
+            patch.object(provider, "email_ai_consent", return_value=True),
+            patch.object(provider, "complete_json_with_usage", side_effect=complete),
+            patch.object(provider, "_reserve_request", return_value=True),
+            patch.object(provider, "_reserve_retry", return_value=True),
+            patch.object(provider, "_finish_request"),
+        ):
+            result = provider.email_ai_json(
+                7, "<message@example>", system="s", user="u", schema={"type": "object"}
+            )
+
+        assert result.outcome == "extracted"
+        assert calls == [4096, 4096]
 
 
 class TestBody:

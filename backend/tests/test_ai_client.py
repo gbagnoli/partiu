@@ -13,6 +13,7 @@ from backend.integrations.ai.client import (
     AiNotConfiguredError,
     AiUnreachableError,
     complete_json,
+    complete_json_with_usage,
     config_from_env,
 )
 
@@ -133,6 +134,34 @@ class TestOpenAiCompatible:
             assert complete_json(config, system="s", user="u", schema=SCHEMA) == {"a": 2}
         assert post.call_args.kwargs["json"]["response_format"] == {"type": "json_object"}
         assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer k"
+
+    def test_returns_provider_token_usage_when_requested(self):
+        config = _config("openai-compatible", base_url="https://router.example/v1")
+        response = self._response()
+        response._content = b'{"choices":[{"message":{"content":"{\\"a\\":2}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":17,"completion_tokens":5}}'
+        with patch.object(ai.httpx, "post", return_value=response):
+            data, usage = complete_json_with_usage(
+                config, system="s", user="u", schema=SCHEMA
+            )
+        assert data == {"a": 2}
+        assert usage == {"input_tokens": 17, "output_tokens": 5}
+
+    def test_native_openai_uses_max_completion_tokens(self):
+        config = _config("openai", base_url="https://api.openai.com/v1")
+        with patch.object(ai.httpx, "post", return_value=self._response()) as post:
+            complete_json(config, system="s", user="u", schema=SCHEMA, max_tokens=1024)
+        body = post.call_args.kwargs["json"]
+        assert body["max_completion_tokens"] == 1024
+        assert "max_tokens" not in body
+
+    def test_email_usage_call_does_not_make_an_unaccounted_400_fallback(self):
+        config = _config("openai-compatible", base_url="https://router.example/v1")
+        with (
+            patch.object(ai.httpx, "post", return_value=self._response(400, content="")) as post,
+            pytest.raises(AiNotConfiguredError),
+        ):
+            complete_json_with_usage(config, system="s", user="u", schema=SCHEMA)
+        assert post.call_count == 1
 
     def test_a_fenced_answer_is_still_read(self):
         config = _config("openai", base_url="https://api.openai.com/v1")

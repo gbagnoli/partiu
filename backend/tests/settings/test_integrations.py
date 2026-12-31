@@ -26,9 +26,19 @@ class TestStatuses:
             "weather",
             "kitinerary",
             "ai_suggestions",
+            "ai_email",
             "ollama",
             "push",
         }
+
+    def test_email_ai_status_obeys_disabled_mode(self, monkeypatch):
+        from backend.settings.integrations import _ai_email_status
+
+        monkeypatch.setenv("AI_EMAIL_MODE", "disabled")
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
+        monkeypatch.setenv("AI_EMAIL_MODEL", "test-model")
+        monkeypatch.setenv("AI_EMAIL_API_KEY", "secret")
+        assert _ai_email_status().state == "disabled"
 
     def test_an_unset_key_is_reported_with_its_env_var(self):
         from backend.settings import integrations
@@ -154,6 +164,20 @@ class TestStartupLog:
 
 
 class TestEndpoint:
+    def test_email_ai_consent_is_per_user_and_config_is_reported_without_secrets(
+        self, auth_client, monkeypatch
+    ):
+        monkeypatch.setenv("AI_EMAIL_MODE", "manual")
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
+        monkeypatch.setenv("AI_EMAIL_MODEL", "test-model")
+        monkeypatch.setenv("AI_EMAIL_API_KEY", "never-return-this")
+        initial = auth_client.get("/api/settings/email-ai")
+        assert initial.status_code == 200
+        assert initial.json() == {"configured": True, "consent": False, "mode": "manual"}
+        saved = auth_client.put("/api/settings/email-ai", json={"consent": True})
+        assert saved.json()["consent"] is True
+        assert "never-return-this" not in saved.text
+
     def test_admin_gets_the_status_list(self, auth_client):
         r = auth_client.get("/api/settings/admin/integrations")
         assert r.status_code == 200
@@ -166,6 +190,7 @@ class TestEndpoint:
             "weather",
             "kitinerary",
             "ai_suggestions",
+            "ai_email",
             "ollama",
             "push",
         } == keys
