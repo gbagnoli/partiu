@@ -34,6 +34,51 @@ class TestSanitizeEml:
 
 
 class TestParserSamples:
+    def test_attach_expected_uses_wrapper_message_id_and_stops_after_opt_out(
+        self, test_db, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(service.settings, "PARSER_SAMPLES_ENABLED", True)
+        monkeypatch.setattr(service, "_sample_dir", lambda: tmp_path / "private")
+        from backend.parsers.email_connector import EmailMessage
+        from backend.tests.email_review.helpers import make_user
+
+        user_id = make_user(test_db)
+        service.set_enabled(user_id, True)
+        message = EmailMessage(
+            "<wrapper-id@example.invalid>",
+            "sender@example.invalid",
+            "Hotel booking confirmation",
+            "Hotel Example\nCheck-in: 2027-04-12\nCheck-out: 2027-04-15",
+            None,
+            raw_eml=(
+                b"From: sender@example.invalid\n"
+                b"Message-ID: <mime-id@example.invalid>\n"
+                b"Subject: Hotel booking confirmation\n\n"
+                b"Hotel Example\nCheck-in: 2027-04-12\nCheck-out: 2027-04-15"
+            ),
+        )
+        assert service.capture_unsupported_booking(message, user_id, source="submitted")
+        captured = service.list_samples(user_id)
+        assert len(captured) == 1
+        sample_id = captured[0]["id"]
+        reservation = {
+            "type": "stay",
+            "name": "Hotel Example",
+            "check_in": "2027-04-12",
+            "check_out": "2027-04-15",
+        }
+        assert service.attach_expected(user_id, message.message_id, [reservation])
+        before_opt_out = service.get_sample(user_id, sample_id)
+        assert before_opt_out
+        assert before_opt_out["expected"]["reservations"][0]["name"] == "Hotel Example"
+
+        service.set_enabled(user_id, False)
+        replacement = {**reservation, "name": "Different Hotel"}
+        assert not service.attach_expected(user_id, message.message_id, [replacement])
+        after_opt_out = service.get_sample(user_id, sample_id)
+        assert after_opt_out
+        assert after_opt_out["expected"]["reservations"][0]["name"] == "Hotel Example"
+
     def test_opt_in_owner_scope_download_and_delete(self, test_db, monkeypatch, tmp_path):
         monkeypatch.setattr(service.settings, "PARSER_SAMPLES_ENABLED", True)
         monkeypatch.setattr(service.settings, "DB_PATH", test_db)

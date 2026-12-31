@@ -209,6 +209,42 @@ uv run python tools/parse_eml.py backend/tests/fixtures/myairline_anonymized.eml
 
 ## Step 6 — Write the test
 
+### Optional: collect an unsupported booking example
+
+Operators can enable the private parser-sample archive with
+`PARSER_SAMPLES_ENABLED=true` (see `.env.example` for retention and storage
+limits). This server switch does not enable collection for anyone by itself:
+each traveller must also opt in under **Settings → Parser samples**. While
+enabled, sync can capture unsupported booking-shaped messages; a traveller can
+also submit a selected `.eml` from the archive page.
+
+The archive sanitises before writing. It removes message-routing headers,
+booking and customer identifiers, deep links, HTML attributes, filenames, and
+binary MIME parts. Treat the result as private booking data anyway: inspect the
+sanitised message and metadata, add redactions where needed, and confirm the
+expected reservation fields before approval. Only explicitly approved samples
+can be downloaded. If a binary attachment was removed, the sample is marked
+incomplete and cannot be approved because some parser input is missing.
+
+Download an approved ZIP, inspect its three files (`confirmation.eml`,
+`expected.json`, and `metadata.json`), then inspect the current parser output
+without contacting an AI provider or other service:
+
+```bash
+unzip parser-sample-<id>.zip -d /tmp/parser-sample
+uv run python tools/parse_eml.py /tmp/parser-sample/confirmation.eml
+```
+
+`--generate-test --out backend/tests/test_archived_booking.py` can scaffold a
+test from the parser's current output, but it does not read or compare the
+archive's `expected.json`. For an unsupported message, use the reviewed
+`expected.json` to write assertions for the intended fields, then run that test
+as the parser is implemented. Sanitise and review the sample before committing
+it to the test fixtures; a user's approved archive is not automatically
+suitable as a shared fixture.
+
+### Generate a regression from an existing fixture
+
 Use `--generate-test` to scaffold a ready-to-run test file from the live output:
 
 ```bash
