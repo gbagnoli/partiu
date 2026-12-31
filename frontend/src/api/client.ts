@@ -881,6 +881,21 @@ export interface ReceivedEmail {
   trip_id: string | null;
   trip_name: string | null;
   seen: boolean;
+  processing_details?: ProcessingDetails | null;
+}
+
+export interface ProcessingDetails {
+  parser_version: string;
+  duration_ms: number;
+  steps: ProcessingStep[];
+}
+
+export interface ProcessingStep {
+  stage: string;
+  status: string;
+  count?: number | null;
+  reason?: string | null;
+  airline?: string | null;
 }
 
 export const receivedEmailsApi = {
