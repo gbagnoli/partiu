@@ -69,10 +69,10 @@ class StayService:
         self._check_access(trip_id, user_id)
         return self._repository.list_for_trip(trip_id)
 
-    def create_stay(self, trip_id: str, user_id: int, data: dict) -> str:
+    def create_stay(self, trip_id: str, user_id: int, data: dict, *, stay_id: str | None = None) -> str:
         self._check_access(trip_id, user_id)
         values = self._build_values(data)
-        stay_id = str(uuid.uuid4())
+        stay_id = stay_id or str(uuid.uuid4())
         self._repository.create(stay_id, trip_id, user_id, values)
         self._recompute_trip_span(trip_id)
         return stay_id

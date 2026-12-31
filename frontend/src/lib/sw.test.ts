@@ -170,6 +170,25 @@ describe('service worker API routing', () => {
      * worker's JSON 503 — that is what the basemap reads as "blocked". */
     expect(responded).toBe(false);
   });
+  it.each([
+    '/api/email-review',
+    '/api/email-review/abc/extract',
+    '/api/received-emails',
+    '/api/parser-samples',
+    '/api/settings/email-ai',
+  ])(
+    'does not cache private mail review responses from %s', async (path) => {
+      loadServiceWorker();
+      const request = new Request(`https://partiu.test${path}`);
+      cacheEntries.set(request.url, new Response('"stale private data"'));
+      const network = vi.fn(async () => new Response('"fresh private data"'));
+      vi.stubGlobal('fetch', network);
+      const response = await dispatch(request);
+      expect(await response.text()).toBe('"fresh private data"');
+      expect(network).toHaveBeenCalledOnce();
+      expect(cacheEntries.has(request.url)).toBe(false);
+    },
+  );
   it('leaves a trip\'s live event stream to the browser', () => {
     loadServiceWorker();
     let responded = false;

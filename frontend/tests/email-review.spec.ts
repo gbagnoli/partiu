@@ -13,6 +13,8 @@ import { test, expect, request, type APIRequestContext } from '@playwright/test'
 import { ACCOUNTS } from './support/accounts';
 import { signInPage } from './support/session';
 
+test.use({ serviceWorkers: 'block' });
+
 const USER = ACCOUNTS.reviewUser.username;
 const PASS = ACCOUNTS.reviewUser.password;
 
@@ -105,4 +107,55 @@ test('ignoring a sender is undone from Settings', async ({ page }) => {
   await expect(row).toBeVisible({ timeout: 15000 });
   await section.getByRole('button', { name: 'Stop ignoring' }).click();
   await expect(section.getByText('ignore-me.example')).toHaveCount(0);
+});
+
+test('structured AI review lets the user edit and import only selected bookings', async ({ page }) => {
+  const candidate = {
+    id: 'mock-candidate', sender: 'Airline <mail@example.test>', subject: 'Portugal booking',
+    email_date: '2026-03-01T10:00:00', booking_reference: 'MOCK123', manual_only: true,
+    hints: { flight_numbers: [], airports: [], dates: [], times: [], booking_reference: 'MOCK123', excerpt: [] },
+    ai_outcome: null, ai_reservations: null, ai_warnings: [], ai_updated_at: null,
+  };
+  const flight = {
+    type: 'flight', booking_reference: 'MOCK123', flight_number: 'TP100',
+    departure_airport: 'MAD', arrival_airport: 'LIS', departure_time: '2026-03-10T09:00',
+    arrival_time: '2026-03-10T10:00', seat: null, cabin: null, airline: 'TAP',
+  };
+  const stay = {
+    type: 'stay', booking_reference: 'MOCK123', name: 'Hotel Lisboa',
+    check_in: '2026-03-10T15:00', check_out: '2026-03-12T10:00', address: 'Lisbon', country_code: 'PT',
+  };
+  let submitted: { reservations: unknown[]; trip_id: string | null; attach_parser_sample: boolean } | null = null;
+  await page.route('**/api/email-review', (route) => route.fulfill({ json: {
+    items: [candidate], ai_available: false, structured_ai_available: true,
+    ai_consent: true, ai_mode: 'manual', parser_samples_available: false,
+  } }));
+  await page.route('**/api/email-review/mock-candidate/extract', (route) => route.fulfill({ json: {
+    outcome: 'extracted', reservations: [flight, stay], warnings: ['Check local times'], retryable: false,
+  } }));
+  await page.route('**/api/trips', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({ json: { trips: [{ id: 'trip-1', name: 'Portugal', start_date: '2026-03-09', end_date: '2026-03-13' }] } });
+      return;
+    }
+    await route.fulfill({ json: { id: 'trip-new' } });
+  });
+  await page.route('**/api/email-review/mock-candidate/reservations/import', async (route) => {
+    submitted = route.request().postDataJSON();
+    await route.fulfill({ json: { flight_ids: [], stay_ids: ['stay-1'], trip_ids: ['trip-1'] } });
+  });
+
+  await signInPage(page, USER, PASS);
+  await page.goto('/#/review-emails');
+  const card = page.getByTestId('review-card').filter({ hasText: 'Portugal booking' });
+  await expect(card).toBeVisible();
+  await expect(card.getByText(/booking email text is sent to this server/)).toBeVisible();
+  await card.getByRole('button', { name: 'Extract booking details' }).click();
+  await expect(card.getByTestId('reservation-card')).toHaveCount(2);
+  const checks = card.getByTestId('reservation-card').getByRole('checkbox');
+  await checks.nth(0).uncheck();
+  await expect(card.getByLabel('Add stays to a trip')).toHaveValue('trip-1');
+  await card.getByRole('button', { name: 'Import selected bookings' }).click();
+  await expect.poll(() => submitted).not.toBeNull();
+  expect(submitted).toMatchObject({ reservations: [stay], trip_id: 'trip-1', attach_parser_sample: false });
 });

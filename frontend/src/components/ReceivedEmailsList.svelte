@@ -15,8 +15,11 @@
     items: ReceivedEmail[];
     /** Called once a mail was removed from the list on the server. */
     ondismiss?: (messageId: string) => void;
+    onreupload?: (messageId: string, file: File) => void;
+    onreport?: (messageId: string) => void;
+    busyMessageId?: string | null;
   }
-  const { items, ondismiss }: Props = $props();
+  const { items, ondismiss, onreupload, onreport, busyMessageId = null }: Props = $props();
 
   async function dismiss(messageId: string) {
     try {
@@ -94,6 +97,28 @@
               {/if}
             </div>
           </details>
+        {/if}
+        {#if item.reason === 'incomplete_legs'}
+          {#if e.href !== '#/review-emails'}
+            <a class="received-action" href="#/review-emails">{$t('received.review_action')} →</a>
+          {/if}
+          {#if onreport}
+            <button class="received-action received-action-button" disabled={busyMessageId === item.message_id} onclick={() => onreport?.(item.message_id)}>
+              {$t(busyMessageId === item.message_id ? 'received.reported' : 'received.report_incomplete')}
+            </button>
+          {/if}
+        {/if}
+        {#if onreupload}
+          <label class="received-action received-upload-label" for="received-eml-{item.message_id}">
+            {$t('received.reupload')}
+          </label>
+          <input id="received-eml-{item.message_id}" class="received-file" type="file" accept=".eml,message/rfc822" disabled={busyMessageId === item.message_id}
+            aria-label={$t('received.reupload')} onchange={(event) => {
+              const file = (event.currentTarget as HTMLInputElement).files?.[0];
+              if (file) onreupload?.(item.message_id, file);
+              (event.currentTarget as HTMLInputElement).value = '';
+            }} />
+          <span class="received-text">{$t('received.reupload_help')}</span>
         {/if}
       </div>
       <button
@@ -201,4 +226,18 @@
   .processing-content ol { margin: 0; padding-left: 1.25rem; }
   .processing-content li { padding: 2px 0; }
   .processing-status, .processing-airline, .processing-count, .processing-reason { margin-left: 6px; }
+  .received-action-button,
+  .received-upload-label {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+  .received-file {
+    display: block;
+    margin-top: 6px;
+    font-size: 0.8rem;
+    max-width: 100%;
+  }
 </style>

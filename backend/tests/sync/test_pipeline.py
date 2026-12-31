@@ -5,6 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from backend.email_review.service import email_review_service
+
 
 def _make_email_msg(message_id="<test@example.com>", subject="Test", body="", html_body=""):
     from backend.parsers.email_connector import EmailMessage
@@ -885,6 +887,74 @@ class TestReviewCandidates:
         ):
             result = _process_emails([email()], user_id)
         assert result["review_candidates"] == 1
+
+    def test_structured_review_runs_only_incrementally_for_flight_signals(self, test_db):
+        from backend.sync.pipeline import _process_emails
+        from backend.tests.email_review.helpers import make_user
+
+        user_id = make_user(test_db)
+        message = _make_email_msg(
+            message_id="<structured-review@test>",
+            subject="Booking confirmation TP123",
+            body="Booking reference: ABC123. Flight TP123 departs LIS and arrives JFK.",
+        )
+        with (
+            patch("backend.sync.pipeline.match_rule_to_email", return_value=None),
+            patch("backend.sync.pipeline.extract_gds_eticket", return_value=[]),
+            patch("backend.sync.pipeline.extract_flight_reservations", return_value=[]),
+            patch("backend.sync.pipeline.extract_kitinerary_flights", return_value=[]),
+            patch("backend.sync.pipeline.auto_group_flights", return_value={}),
+            patch("backend.sync.pipeline._process_bcbp_email", return_value=(0, 0)),
+            patch("backend.sync.pipeline.consider_for_review", return_value=True),
+            patch("backend.sync.pipeline.is_pending_review", return_value=True),
+            patch.object(
+                email_review_service,
+                "process_after_native_readers",
+                return_value={"outcome": "incomplete"},
+            ) as structured,
+        ):
+            _process_emails([message], user_id, use_llm=True)
+            structured.assert_called_once_with(
+                message, user_id, automatic=True, deliberate=False
+            )
+            structured.reset_mock()
+            _process_emails([message], user_id, use_llm=False)
+            structured.assert_not_called()
+
+    def test_explicit_forwarded_mail_is_deliberate_for_review(self, test_db):
+        from backend.sync.pipeline import _process_emails
+        from backend.tests.email_review.helpers import make_user
+
+        user_id = make_user(test_db)
+        message = _make_email_msg(
+            message_id="<forwarded-structured@test>",
+            subject="Fwd: Hotel booking confirmation",
+            body="Partial booking confirmation forwarded by a traveller.",
+        )
+        with (
+            patch("backend.sync.pipeline.match_rule_to_email", return_value=None),
+            patch("backend.sync.pipeline.extract_gds_eticket", return_value=[]),
+            patch("backend.sync.pipeline.extract_flight_reservations", return_value=[]),
+            patch("backend.sync.pipeline.extract_kitinerary_flights", return_value=[]),
+            patch("backend.sync.pipeline.auto_group_flights", return_value={}),
+            patch("backend.sync.pipeline._process_bcbp_email", return_value=(0, 0)),
+            patch("backend.sync.pipeline.consider_for_review", return_value=False),
+            patch("backend.sync.pipeline.is_pending_review", return_value=False),
+            patch.object(
+                email_review_service,
+                "consider_manual",
+                return_value=True,
+            ) as manual,
+            patch.object(
+                email_review_service,
+                "process_after_native_readers",
+                return_value={"outcome": "incomplete"},
+            ) as structured,
+        ):
+            _process_emails([message], user_id, use_llm=True)
+
+        manual.assert_called_once_with(message, user_id)
+        structured.assert_called_once_with(message, user_id, automatic=True, deliberate=True)
 
     def test_a_save_that_fails_leaves_the_email_on_the_review_list(self, test_db):
         from backend.email_review.service import email_review_service

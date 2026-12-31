@@ -129,3 +129,16 @@ class ReceivedEmailRepository:
                     WHERE user_id = ? AND seen = 0 AND message_id IN ({_in(message_ids)})""",
                 (user_id, *message_ids),
             )
+
+    def report_incomplete(self, user_id: int, message_ids: list[str], detail: str | None) -> int:
+        if not message_ids:
+            return 0
+        with db_write() as conn:
+            cur = conn.execute(
+                f"""UPDATE received_emails SET outcome='review', reason='incomplete_legs',
+                       detail=?, seen=0, updated_at=?
+                    WHERE user_id=? AND dismissed=0 AND message_id IN ({_in(message_ids)})
+                      AND outcome IN ('nothing','error','review')""",
+                ((detail or "AI review found missing booking details")[:500], now_iso(), user_id, *message_ids),
+            )
+        return cur.rowcount

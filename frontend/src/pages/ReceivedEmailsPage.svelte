@@ -2,7 +2,7 @@
   /* Every mail the user sent to their Partiu address in the last 90 days and
    * what became of it (backend/received_emails). Opening it marks them seen,
    * which clears the line on the trips list. */
-  import { receivedEmailsApi, type ReceivedEmail } from '../api/client';
+  import { receivedEmailsApi, syncApi, type ReceivedEmail } from '../api/client';
   import TopNav from '../components/TopNav.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import LoadingScreen from '../components/LoadingScreen.svelte';
@@ -58,6 +58,7 @@
   });
 
   let clearing = $state(false);
+  let busyMessageId = $state<string | null>(null);
   async function clearAll() {
     clearing = true;
     // What the server removes is what was on screen when the tap happened.
@@ -71,6 +72,32 @@
       toasts.show($t('received.clear_error'), 'error');
     } finally {
       clearing = false;
+    }
+  }
+
+  async function reportIncomplete(messageId: string) {
+    busyMessageId = messageId;
+    try {
+      await receivedEmailsApi.reportIncomplete([messageId]);
+      await load();
+      toasts.show($t('received.reported'), 'success');
+    } catch {
+      toasts.show($t('received.report_error'), 'error');
+    } finally {
+      busyMessageId = null;
+    }
+  }
+
+  async function reupload(_messageId: string, file: File) {
+    busyMessageId = _messageId;
+    try {
+      await syncApi.uploadEml([file]);
+      await load();
+      toasts.show($t('received.reupload_success'), 'success');
+    } catch {
+      toasts.show($t('received.reupload_error'), 'error');
+    } finally {
+      busyMessageId = null;
     }
   }
 </script>
@@ -91,6 +118,9 @@
     {#if items.length}
       <ReceivedEmailsList
         {items}
+        {busyMessageId}
+        onreport={reportIncomplete}
+        onreupload={reupload}
         ondismiss={(id) => {
           gone.add(id);
           items = items.filter((i) => i.message_id !== id);

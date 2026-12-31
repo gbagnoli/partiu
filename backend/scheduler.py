@@ -23,6 +23,7 @@ def start_scheduler():
         return
 
     from .database import get_global_setting
+    from .email_review.service import email_review_service
     from .integrations.aircraft.status_sync import run_flight_status_sync
     from .integrations.aircraft.sync import run_aircraft_sync
     from .integrations.routes.data import refresh_routes
@@ -41,6 +42,14 @@ def start_scheduler():
         trigger=IntervalTrigger(minutes=sync_interval),
         id="email_sync",
         name="Email Sync",
+        replace_existing=True,
+    )
+
+    _scheduler.add_job(
+        email_review_service.retry_due_ai,
+        trigger=IntervalTrigger(minutes=10),
+        id="email_ai_review_retry",
+        name="Email AI Review Retry and Expiry",
         replace_existing=True,
     )
 

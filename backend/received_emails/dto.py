@@ -46,5 +46,9 @@ class MessageIdsDTO(BaseModel):
     message_ids: list[str] = Field(min_length=1, max_length=100)
 
 
+class ReportIncompleteDTO(MessageIdsDTO):
+    detail: str | None = Field(default=None, max_length=500)
+
+
 class CountDTO(BaseModel):
     count: int
