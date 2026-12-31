@@ -174,3 +174,19 @@ class TestDismiss:
         assert received_email_service.dismiss(uid, ["<a@t>", "<b@t>"]) == 2
         assert [i["message_id"] for i in received_email_service.list_recent(uid)] == ["<c@t>"]
         assert received_email_service.count_unseen_problems(uid) == 1
+
+
+class TestReportIncomplete:
+    def test_updates_only_existing_unimported_user_metadata(self, test_db):
+        uid, other = make_user(), make_user()
+        received_email_service.record(mail("<a@t>"), uid, Outcome())
+        received_email_service.record(mail("<b@t>"), uid, Outcome(flights=["LA1 FLN→GRU"]))
+
+        assert received_email_service.report_incomplete(uid, ["<a@t>", "<b@t>", "<missing@t>"], "Arrival time missing") == 1
+        [item] = [row for row in received_email_service.list_recent(uid) if row["message_id"] == "<a@t>"]
+        assert (item["outcome"], item["reason"], item["detail"]) == (
+            "review",
+            "incomplete_legs",
+            "Arrival time missing",
+        )
+        assert received_email_service.report_incomplete(other, ["<a@t>"], None) == 0

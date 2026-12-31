@@ -48,3 +48,18 @@ class TestReceivedEmailsApi:
         for path in ("/api/received-emails/seen", "/api/received-emails/dismiss"):
             assert auth_client.post(path).status_code == 422
             assert auth_client.post(path, json={"message_ids": []}).status_code == 422
+
+    def test_report_incomplete_changes_only_owned_metadata(self, test_db, auth_client):
+        uid = _me(auth_client)
+        received_email_service.record(mail("<a@t>"), uid, Outcome())
+        response = auth_client.post(
+            "/api/received-emails/report-incomplete",
+            json={"message_ids": ["<a@t>"], "detail": "Arrival time missing"},
+        )
+        assert response.status_code == 204
+        [item] = auth_client.get("/api/received-emails").json()["items"]
+        assert (item["outcome"], item["reason"], item["detail"]) == (
+            "review",
+            "incomplete_legs",
+            "Arrival time missing",
+        )

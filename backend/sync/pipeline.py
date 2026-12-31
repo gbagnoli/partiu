@@ -5,6 +5,7 @@ Runs every 10 minutes via APScheduler.
 """
 
 import logging
+import os
 import re
 import uuid
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from ..database import get_global_setting
 from ..email_review.service import (
     close_review_if_imported,
     consider_for_review,
+    email_review_service,
     is_pending_review,
 )
 from ..flights.repository import FlightRepository
@@ -24,7 +26,7 @@ from ..parsers.boarding_pass_extractor import extract_boarding_pass_images, is_c
 from ..parsers.booking_signal import may_describe_a_flight
 from ..parsers.builtin_rules import get_builtin_rules
 from ..parsers.car_rental import CAR_RENTAL_SENDER_PATTERNS
-from ..parsers.email_connector import ImapFetchResult, fetch_emails_imap
+from ..parsers.email_connector import FORWARDED_SUBJECT_RE, ImapFetchResult, fetch_emails_imap
 from ..parsers.engine import (
     extract_flights_from_email,
     match_rule_to_email,
@@ -726,6 +728,11 @@ def _process_emails(
     from ..parsers.builtin_rules import PARSER_VERSION
 
     _use_llm = use_llm and llm_available()
+    logged_received_ids = {
+        id(email_msg)
+        for email_msg in emails
+        if log_received is not None and log_received(email_msg)
+    }
 
     emails_processed = 0
     flights_created = 0
@@ -889,6 +896,7 @@ def _process_emails(
             if (
                 not flights_data
                 and _use_llm
+                and not os.getenv("AI_EMAIL_PROVIDER", "").strip()
                 and (
                     not llm_needs_flight_signal
                     or may_describe_a_flight(email_msg.subject, email_msg.body)
@@ -1084,6 +1092,26 @@ def _process_emails(
         try:
             offered = consider_for_review(email_msg, user_id)
             review_candidates += int(offered)
+            deliberate = (
+                not llm_needs_flight_signal
+                or id(email_msg) in logged_received_ids
+                or bool(FORWARDED_SUBJECT_RE.match(email_msg.subject or ""))
+            )
+            if deliberate:
+                # SMTP forwards and uploaded .eml files are explicit user input;
+                # keep partial bookings available for a manual extraction too.
+                email_review_service.consider_manual(email_msg, user_id)
+            automatic = bool(
+                use_llm
+                and (
+                    deliberate
+                    or may_describe_a_flight(email_msg.subject, email_msg.body)
+                )
+            )
+            if automatic:
+                email_review_service.process_after_native_readers(
+                    email_msg, user_id, automatic=True, deliberate=deliberate
+                )
             # Offered now, or by an earlier sync and still waiting.
             outcomes[id(email_msg)].review = bool(offered) or is_pending_review(email_msg, user_id)
         except Exception as e:  # noqa: BLE001 - never let the review list stop the sync
@@ -1093,7 +1121,7 @@ def _process_emails(
     # After grouping, so an imported mail can point at its trip.
     if log_received is not None:
         for email_msg in emails:
-            if log_received(email_msg):
+            if id(email_msg) in logged_received_ids:
                 received_email_service.record(email_msg, user_id, outcomes[id(email_msg)])
 
     return {

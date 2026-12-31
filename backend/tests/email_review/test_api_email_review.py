@@ -20,6 +20,8 @@ class TestEmailReviewApi:
         body = auth_client.get("/api/email-review").json()
         assert len(body["items"]) == 1 and body["items"][0]["hints"]["airports"] == ["FLN", "GRU"]
         assert "ai_available" in body
+        assert "structured_ai_available" in body and "ai_consent" in body
+        assert auth_client.get("/api/email-review").headers["cache-control"] == "private, no-store"
         assert auth_client.get("/api/email-review/count").json() == {"count": 1}
 
     def test_dismiss(self, test_db, auth_client):

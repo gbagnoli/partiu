@@ -36,6 +36,32 @@ STALE_IMPORT_MINUTES = 15
 
 # Enough for the excerpt and the LLM (which reads at most ~8k tokens anyway).
 _MAX_BODY = 20_000
+_MASK = re.compile(r"\[LOCAL_PRIVATE_(\d+)\]")
+
+
+def _mask_sensitive(source: str) -> tuple[str, dict[str, str]]:
+    """Mask contact details and labeled PNRs before an AI request."""
+    substitutions: dict[str, str] = {}
+
+    def store(value: str) -> str:
+        token = f"[LOCAL_PRIVATE_{len(substitutions)}]"
+        substitutions[token] = value
+        return token
+
+    text = re.sub(
+        r"(?im)(booking\s*(?:reference|code)|reservation\s*(?:number|code)|pnr|c[oó]digo\s+da\s+reserva)\s*[:#-]?\s*([A-Z0-9-]{5,12})",
+        lambda match: match.group(1) + ": " + store(match.group(2)),
+        source,
+    )
+    text = re.sub(r"https?://\S+", "[URL_REMOVED]", text, flags=re.I)
+    text = re.sub(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", lambda m: store(m.group(0)), text, flags=re.I)
+    text = re.sub(r"(?im)((?:passenger|traveller|traveler|guest)\s*(?:name)?\s*[:#-]\s*)([^\r\n<]{2,80})", lambda m: m.group(1) + store(m.group(2)), text)
+    text = re.sub(
+        r"(?<!\w)(?!\d{4}-\d{2}-\d{2}\b)(?:\+?\d[\d ()-]{7,}\d)(?!\w)",
+        lambda m: store(m.group(0)),
+        text,
+    )
+    return text[:_MAX_BODY], substitutions
 
 
 class CandidateNotFoundError(Exception):
@@ -52,6 +78,43 @@ def _domain(sender: str | None) -> str:
     return m.group(1).lower() if m else ""
 
 
+def _parse_local_datetime(value: str | None, field: str) -> datetime:
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?", value
+    ):
+        raise ValueError(f"{field} must be a local date and time")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise ValueError(f"{field} must be a valid local date and time") from None
+    if parsed.tzinfo is not None:
+        raise ValueError(f"{field} must be local time without a timezone")
+    return parsed
+
+
+def _stay_local_datetime(value: str | None, field: str) -> str:
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            datetime.fromisoformat(value)
+        except ValueError:
+            raise ValueError(f"{field} must be a valid local date") from None
+        return value + "T00:00"
+    _parse_local_datetime(value, field)
+    if value is None:
+        raise ValueError(f"{field} is required")
+    return value
+
+
+def _email_text(email_msg) -> str:
+    body = getattr(email_msg, "body", "") or ""
+    html = getattr(email_msg, "html_body", "") or ""
+    if html:
+        from ..parsers.email_connector import html_to_text
+
+        body = body + "\n" + html_to_text(html)
+    return body
+
+
 class EmailReviewService:
     def __init__(self, repository: EmailReviewRepository | None = None) -> None:
         self._repository = repository or EmailReviewRepository()
@@ -64,6 +127,7 @@ class EmailReviewService:
         message_id = getattr(email_msg, "message_id", None)
         subject = getattr(email_msg, "subject", "") or ""
         body = getattr(email_msg, "body", "") or ""
+        self._repository.expire_pending()
         if not message_id or not looks_like_flight_booking(subject, body):
             return False
         if self._repository.exists(user_id, message_id):
@@ -102,13 +166,179 @@ class EmailReviewService:
                 "sender": sender,
                 "subject": subject,
                 "email_date": date.isoformat() if date else None,
-                "body_text": body[:_MAX_BODY],
+                "body_text": (subject + "\n" + _email_text(email_msg))[:_MAX_BODY],
                 "hints": found,
                 "booking_reference": reference,
             },
         )
         logger.info("User %d: offered %r for review", user_id, subject[:60])
         return True
+
+    def consider_manual(self, email_msg, user_id: int) -> bool:
+        """Keep an intentionally submitted partial or historical booking for review."""
+        from ..integrations.llm.provider import email_ai_mode, email_provider_config
+
+        message_id = getattr(email_msg, "message_id", None)
+        self._repository.expire_pending()
+        if email_ai_mode() == "disabled" or email_provider_config() is None or not self.consent(user_id):
+            return False
+        if not message_id or self._repository.exists(user_id, message_id):
+            return False
+        subject = getattr(email_msg, "subject", "") or ""
+        body = _email_text(email_msg)
+        if not (subject.strip() or body.strip()):
+            return False
+        found = detect.hints(subject, body)
+        sent = getattr(email_msg, "date", None)
+        self._repository.create(
+            user_id,
+            {
+                "message_id": message_id,
+                "sender": getattr(email_msg, "sender", "") or "",
+                "subject": subject,
+                "email_date": sent.isoformat() if sent else None,
+                "body_text": (subject + "\n" + body)[:_MAX_BODY],
+                "hints": found,
+                "booking_reference": found.get("booking_reference"),
+                "manual_only": True,
+            },
+        )
+        return True
+
+    def consent(self, user_id: int) -> bool:
+        from ..integrations.llm.provider import email_ai_consent
+
+        return email_ai_consent(user_id)
+
+    def extract(
+        self, user_id: int, candidate_id: str, *, automatic: bool = False, retry: bool = False
+    ) -> dict:
+        """Extract structured reservations, storing only validated output."""
+        from ..integrations.llm.provider import email_ai_json, email_ai_mode
+        from .ai_schema import JSON_SCHEMA, SYSTEM_PROMPT, parse_response
+
+        candidate = self._get(user_id, candidate_id)
+        if not self.consent(user_id):
+            return {"outcome": "consent_required", "reservations": [], "warnings": []}
+        mode = email_ai_mode()
+        if mode == "disabled" or (automatic and mode != "review"):
+            self._repository.set_ai_result(user_id, candidate_id, "disabled")
+            return {"outcome": "disabled", "reservations": [], "warnings": []}
+        source = (candidate.get("body_text") or "")[:_MAX_BODY]
+        masked, substitutions = _mask_sensitive(source)
+        date = candidate.get("email_date") or ""
+        user_prompt = f"Email date: {date}\nEmail subject and body:\n{masked}"
+        result = email_ai_json(
+            user_id,
+            candidate["message_id"],
+            system=SYSTEM_PROMPT,
+            user=user_prompt,
+            schema=JSON_SCHEMA,
+            manual_retry=retry,
+        )
+        reservations = None
+        warnings: list[str] = []
+        outcome = result.outcome
+        if result.outcome == "extracted" and result.data is not None:
+            try:
+                parsed = parse_response(result.data, masked)
+                reservations = []
+                for reservation in parsed["reservations"]:
+                    reference = reservation.get("booking_reference")
+                    if reference in substitutions:
+                        reservation["booking_reference"] = substitutions[reference]
+                    reservations.append(reservation)
+                warnings = parsed["warnings"]
+                outcome = parsed["classification"]
+            except Exception:
+                logger.info("Email AI response failed schema or grounding checks")
+                outcome = "invalid_response"
+            if outcome == "booking":
+                required = {
+                    "flight": ("flight_number", "departure_airport", "arrival_airport", "departure_time", "arrival_time"),
+                    "stay": ("name", "check_in", "check_out"),
+                }
+                if not reservations or any(
+                    any(not reservation.get(field) for field in required.get(reservation["type"], ()))
+                    for reservation in reservations
+                ):
+                    outcome = "incomplete"
+                else:
+                    outcome = "extracted"
+        if result.outcome != "duplicate":
+            self._repository.set_ai_result(user_id, candidate_id, outcome, reservations, warnings)
+        elif candidate.get("ai_outcome"):
+            outcome = candidate["ai_outcome"]
+            reservations = candidate.get("ai_reservations") or []
+            warnings = candidate.get("ai_warnings") or []
+        return {
+            "outcome": outcome,
+            "reservations": reservations or [],
+            "warnings": warnings,
+            "retryable": result.retryable,
+        }
+
+    def submit_manual(self, email_msg, user_id: int) -> str:
+        """Save a deliberately submitted message and return its review id."""
+        if not self.consider_manual(email_msg, user_id):
+            message_id = getattr(email_msg, "message_id", None)
+            candidate = self._repository.get_by_message_id(user_id, message_id) if message_id else None
+            if candidate:
+                return candidate["id"]
+            raise ValueError("Email has no text to review")
+        message_id = email_msg.message_id
+        candidate = self._repository.get_by_message_id(user_id, message_id)
+        if candidate is None:
+            raise CandidateNotFoundError(message_id)
+        return candidate["id"]
+
+    def process_after_native_readers(
+        self, email_msg, user_id: int, *, automatic: bool, deliberate: bool = False
+    ) -> dict | None:
+        """Offer an eligible unread email, optionally running automatic review AI."""
+        message_id = getattr(email_msg, "message_id", None)
+        if deliberate:
+            self.consider_manual(email_msg, user_id)
+        else:
+            self.consider(email_msg, user_id)
+        candidate = self._repository.get_by_message_id(user_id, message_id) if message_id else None
+        if candidate is None:
+            return None
+        if automatic and candidate.get("ai_outcome") in {
+            "extracted", "incomplete", "no_booking", "unsupported_type"
+        }:
+            return {
+                "outcome": candidate["ai_outcome"],
+                "reservations": candidate.get("ai_reservations") or [],
+                "warnings": candidate.get("ai_warnings") or [],
+            }
+        if automatic:
+            return self.extract(user_id, candidate["id"], automatic=True)
+        return {"outcome": candidate.get("ai_outcome"), "candidate_id": candidate["id"]}
+
+    def retry_due_ai(self, limit: int = 50) -> int:
+        """Retry only consented, automatic-mode transient failures and prune aged AI rows."""
+        from datetime import UTC, timedelta
+
+        from ..integrations.llm.provider import email_ai_mode
+
+        expired = self._repository.expire_pending()
+        if email_ai_mode() != "review":
+            return 0
+        cutoff = (datetime.now(UTC) - timedelta(minutes=11)).isoformat()
+        due = self._repository.list_due_ai_retries(cutoff, limit)
+        retried = 0
+        for item in due:
+            try:
+                result = self.extract(item["user_id"], item["id"], automatic=True)
+                retried += int(result.get("outcome") != "duplicate")
+            except CandidateNotFoundError:
+                continue
+            except Exception:
+                logger.exception("Could not retry email AI review candidate")
+        if expired:
+            logger.info("Expired %d aged AI email review candidate(s)", expired)
+        return retried
 
     # --- The review page -----------------------------------------------------
 
@@ -123,10 +353,12 @@ class EmailReviewService:
             logger.warning("User %d: recovered %d interrupted email import(s)", user_id, n)
 
     def list_pending(self, user_id: int) -> list[dict]:
+        self._repository.expire_pending()
         self._recover(user_id)
         return self._repository.list_pending(user_id)
 
     def count_pending(self, user_id: int) -> int:
+        self._repository.expire_pending()
         self._recover(user_id)
         return self._repository.count_pending(user_id)
 
@@ -282,6 +514,234 @@ class EmailReviewService:
             "flight_ids": flight_ids,
             "trip_ids": [r["trip_id"] for r in rows if r["trip_id"]],
         }
+
+    def import_reservations(
+        self,
+        user_id: int,
+        candidate_id: str,
+        reservations: list[dict],
+        *,
+        trip_id: str | None = None,
+        attach_parser_sample: bool = False,
+    ) -> dict:
+        """Validate then atomically claim and import user-confirmed mixed bookings."""
+        from ..database import db_conn
+        from ..flights.service import flight_service
+        from ..stays.service import stay_service
+        from ..sync.grouping import auto_group_flights
+        from ..utils.dates import validate_flight_number
+
+        candidate = self._get(user_id, candidate_id)
+        if candidate.get("status") != "pending":
+            raise CandidateClosedError(candidate_id)
+        if not reservations:
+            raise ValueError("Select at least one reservation")
+        airport_codes: set[str] = set()
+        for i, reservation in enumerate(reservations, 1):
+            if reservation.get("type") == "flight":
+                number = (reservation.get("flight_number") or "").replace(" ", "").upper()
+                if not validate_flight_number(number):
+                    raise ValueError(f"Reservation {i}: flight number is invalid")
+                codes = [
+                    (reservation.get(field) or "").strip().upper()
+                    for field in ("departure_airport", "arrival_airport")
+                ]
+                if any(not re.fullmatch(r"[A-Z]{3}", code) for code in codes):
+                    raise ValueError(f"Reservation {i}: both airport codes are required")
+                if codes[0] == codes[1]:
+                    raise ValueError(f"Reservation {i}: departure and arrival airports must differ")
+                airport_codes.update(codes)
+                for field in ("departure_time", "arrival_time"):
+                    _parse_local_datetime(reservation.get(field), f"Reservation {i}: {field}")
+            elif reservation.get("type") == "stay":
+                if not trip_id:
+                    raise ValueError("Choose a trip for this stay before importing")
+                stay_trip_id = trip_id
+                stay_service.list_stays(trip_id, user_id)  # checks access before any writes
+                if not (reservation.get("name") or "").strip():
+                    raise ValueError(f"Reservation {i}: stay name is required")
+                check_in_str = _stay_local_datetime(reservation.get("check_in"), f"Reservation {i}: check-in")
+                check_out_str = _stay_local_datetime(reservation.get("check_out"), f"Reservation {i}: check-out")
+                check_in = datetime.fromisoformat(check_in_str)
+                check_out = datetime.fromisoformat(check_out_str)
+                if check_out <= check_in:
+                    raise ValueError(f"Reservation {i}: check-out must follow check-in")
+                country_code = reservation.get("country_code")
+                if country_code and not re.fullmatch(r"[A-Za-z]{2}", country_code):
+                    raise ValueError(f"Reservation {i}: country code must have two letters")
+            else:
+                raise ValueError(f"Reservation {i}: unsupported reservation type")
+        if airport_codes:
+            with db_conn() as conn:
+                existing = {
+                    row[0]
+                    for row in conn.execute(
+                        f"SELECT iata_code FROM airports WHERE iata_code IN ({','.join('?' for _ in airport_codes)})",
+                        sorted(airport_codes),
+                    )
+                }
+            if existing != airport_codes:
+                raise ValueError("One or more airport codes are not in the airport database")
+        if trip_id:
+            stay_reservations = [r for r in reservations if r["type"] == "stay"]
+            if stay_reservations:
+                with db_conn() as conn:
+                    existing_stays = conn.execute(
+                        "SELECT name,check_in_date,check_out_date,booking_reference FROM trip_stays WHERE trip_id=?",
+                        (trip_id,),
+                    ).fetchall()
+                for reservation in stay_reservations:
+                    name = " ".join(reservation["name"].split()).casefold()
+                    check_in = _stay_local_datetime(reservation["check_in"], "check-in")[:10]
+                    check_out = _stay_local_datetime(reservation["check_out"], "check-out")[:10]
+                    reference = (reservation.get("booking_reference") or "").upper()
+                    if any(
+                        " ".join(row["name"].split()).casefold() == name
+                        and row["check_in_date"] == check_in
+                        and row["check_out_date"] == check_out
+                        and (not reference or (row["booking_reference"] or "").upper() == reference)
+                        for row in existing_stays
+                    ):
+                        raise ValueError("A selected stay is already on that trip")
+
+        from ..airports.timezone import apply_airport_timezones
+        from ..parsers.validation import validate_flights
+
+        flights_to_validate = []
+        flight_signatures: set[tuple[str, str, str, str]] = set()
+        for reservation in reservations:
+            if reservation["type"] != "flight":
+                continue
+            validated_flight = apply_airport_timezones({
+                        "flight_number": reservation["flight_number"],
+                        "departure_airport": reservation["departure_airport"].upper(),
+                        "arrival_airport": reservation["arrival_airport"].upper(),
+                        "departure_datetime": datetime.fromisoformat(reservation["departure_time"]),
+                        "arrival_datetime": datetime.fromisoformat(reservation["arrival_time"]),
+                        "booking_reference": reservation.get("booking_reference") or "",
+                    })
+            signature = (
+                reservation["flight_number"].replace(" ", "").upper(),
+                reservation["departure_airport"].upper(),
+                reservation["arrival_airport"].upper(),
+                validated_flight["departure_datetime"].replace(second=0, microsecond=0).isoformat(),
+            )
+            if signature in flight_signatures:
+                raise ValueError("The selected reservations contain a duplicate flight")
+            flight_signatures.add(signature)
+            flights_to_validate.append(validated_flight)
+        if len(validate_flights(flights_to_validate, source="confirmed email review")) != len(
+            flights_to_validate
+        ):
+            raise ValueError("One or more flights fail time or plausibility validation")
+        if flight_signatures:
+            with db_conn() as conn:
+                rows = conn.execute(
+                    "SELECT flight_number,departure_airport,arrival_airport,departure_datetime FROM flights WHERE user_id=?",
+                    (user_id,),
+                ).fetchall()
+            for row in rows:
+                stamp = datetime.fromisoformat(row["departure_datetime"])
+                signature = (
+                    row["flight_number"].replace(" ", "").upper(),
+                    row["departure_airport"].upper(),
+                    row["arrival_airport"].upper(),
+                    stamp.replace(second=0, microsecond=0).isoformat(),
+                )
+                if signature in flight_signatures:
+                    raise ValueError("A selected flight is already in your trips")
+
+        if not self._repository.claim_for_import(user_id, candidate_id):
+            raise CandidateClosedError(candidate_id)
+        flight_ids: list[str] = []
+        stay_ids: list[str] = []
+        attempted_stay_ids: list[str] = []
+        try:
+            for reservation in reservations:
+                if reservation["type"] == "flight":
+                    flight_id = str(uuid.uuid4())
+                    self._repository.record_imported_flight(user_id, candidate_id, flight_id)
+                    number = reservation["flight_number"].replace(" ", "").upper()
+                    flight_service.create_flight(
+                        user_id,
+                        {
+                            "flight_number": number,
+                            "airline_name": reservation.get("airline") or number[:2],
+                            "airline_code": number[:2],
+                            "departure_airport": reservation["departure_airport"].upper(),
+                            "departure_datetime": reservation["departure_time"],
+                            "arrival_airport": reservation["arrival_airport"].upper(),
+                            "arrival_datetime": reservation["arrival_time"],
+                            "booking_reference": reservation.get("booking_reference") or "",
+                            "passenger_name": "",
+                            "seat": reservation.get("seat") or "",
+                            "cabin_class": reservation.get("cabin") or "",
+                            "departure_terminal": "",
+                            "departure_gate": "",
+                            "arrival_terminal": "",
+                            "arrival_gate": "",
+                            "notes": "",
+                            "trip_id": None,
+                        },
+                        flight_id=flight_id,
+                    )
+                    flight_ids.append(flight_id)
+                else:
+                    stay_id = str(uuid.uuid4())
+                    attempted_stay_ids.append(stay_id)
+                    self._repository.record_imported_stay(user_id, candidate_id, stay_id)
+                    stay_service.create_stay(
+                        stay_trip_id,
+                        user_id,
+                        {
+                            "kind": "hotel",
+                            "place": {
+                                "name": reservation["name"],
+                                "address": reservation.get("address"),
+                                "country_code": reservation.get("country_code"),
+                                "lat": None,
+                                "lon": None,
+                            },
+                            "check_in_datetime": _stay_local_datetime(reservation["check_in"], "check-in"),
+                            "check_out_datetime": _stay_local_datetime(reservation["check_out"], "check-out"),
+                            "booking_reference": reservation.get("booking_reference") or "",
+                        },
+                        stay_id=stay_id,
+                    )
+                    stay_ids.append(stay_id)
+        except Exception:
+            self._repository.delete_flights(user_id, flight_ids)
+            self._repository.delete_stays(user_id, attempted_stay_ids)
+            self._repository.release(user_id, candidate_id)
+            raise
+
+        if flight_ids:
+            try:
+                auto_group_flights(user_id=user_id)
+            except Exception:
+                self._repository.close(user_id, candidate_id, "imported")
+                raise
+
+        self._repository.close(user_id, candidate_id, "imported")
+        with db_conn() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT trip_id FROM flights WHERE id IN ({','.join('?' for _ in flight_ids) or 'NULL'})",
+                flight_ids,
+            ).fetchall()
+        trip_ids = {row[0] for row in rows if row[0]}
+        if trip_id and stay_ids:
+            trip_ids.add(trip_id)
+        if attach_parser_sample:
+            try:
+                from importlib import import_module
+
+                attach_expected = getattr(import_module("backend.parser_samples.service"), "attach_expected")
+                attach_expected(user_id, candidate["message_id"], reservations)
+            except ImportError:
+                logger.info("Parser sample opt-in was requested but parser samples are unavailable")
+            except Exception:
+                logger.exception("Could not attach the confirmed booking as a parser sample")
+        return {"flight_ids": flight_ids, "stay_ids": stay_ids, "trip_ids": sorted(trip_ids)}
 
     def close_if_imported(self, email_msg, user_id: int) -> None:
         """The sync read this email after all (a later sync, the LLM): if it was

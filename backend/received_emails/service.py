@@ -112,6 +112,9 @@ class ReceivedEmailService:
         were removed."""
         return self._repository.dismiss(user_id, message_ids)
 
+    def report_incomplete(self, user_id: int, message_ids: list[str], detail: str | None) -> int:
+        return self._repository.report_incomplete(user_id, message_ids, detail)
+
     def forward_address(self, user: dict) -> str | None:
         """The address this user can forward bookings to, when one works:
         mail routing is on and the address is on its domain, or the built-in

@@ -1,5 +1,6 @@
 """EmailReviewService: what qualifies for review, and what each action does."""
 
+import json
 import sqlite3
 from unittest.mock import patch
 
@@ -365,8 +366,8 @@ class TestReviewFollowUps:
         real = flight_service.create_flight
 
         def check(user, fields, flight_id=None):
-            (row,) = _rows(test_db, "SELECT hints FROM email_candidates WHERE id = ?", cid)
-            recorded_first.append(flight_id in row["hints"])
+            (row,) = _rows(test_db, "SELECT import_flight_ids FROM email_candidates WHERE id = ?", cid)
+            recorded_first.append(flight_id in json.loads(row["import_flight_ids"]))
             return real(user, fields, flight_id=flight_id)
 
         with patch.object(flight_service, "create_flight", side_effect=check):
