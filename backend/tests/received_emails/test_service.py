@@ -48,7 +48,9 @@ class TestRecord:
         detail = {
             "parser_version": "v9",
             "duration_ms": 142,
-            "steps": [{"stage": "parse.airline", "status": "matched", "count": 1, "airline": "LATAM"}],
+            "steps": [
+                {"stage": "parse.airline", "status": "matched", "count": 1, "airline": "LATAM"}
+            ],
         }
         received_email_service.record(mail("<new@test>"), uid, Outcome(processing_details=detail))
         items = {item["message_id"]: item for item in received_email_service.list_recent(uid)}
@@ -61,9 +63,13 @@ class TestRecord:
     def test_imported_reread_preserves_original_processing_details(self, test_db):
         uid = make_user()
         initial = {"parser_version": "v9", "duration_ms": 20, "steps": []}
-        received_email_service.record(mail(), uid, Outcome(flights=["LA1 FLN→GRU"], processing_details=initial))
         received_email_service.record(
-            mail(), uid, Outcome(processing_details={"parser_version": "v10", "duration_ms": 1, "steps": []})
+            mail(), uid, Outcome(flights=["LA1 FLN→GRU"], processing_details=initial)
+        )
+        received_email_service.record(
+            mail(),
+            uid,
+            Outcome(processing_details={"parser_version": "v10", "duration_ms": 1, "steps": []}),
         )
         [item] = received_email_service.list_recent(uid)
         assert item["processing_details"] == initial

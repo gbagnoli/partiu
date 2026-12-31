@@ -15,6 +15,7 @@ def _positive_int_env(name: str, default: int) -> int:
     except (TypeError, ValueError, OverflowError):
         return default
 
+
 # Load .env from project root (parent of backend/)
 _ROOT = Path(__file__).parent.parent
 load_dotenv(_ROOT / ".env")
@@ -38,7 +39,9 @@ class Settings:
     EMAIL_LOG_LEVEL: str = os.getenv("EMAIL_LOG_LEVEL", "INFO").upper()
     EMAIL_LOG_MAX_BYTES: int = _positive_int_env("EMAIL_LOG_MAX_BYTES", 10485760)
     EMAIL_LOG_BACKUP_COUNT: int = _positive_int_env("EMAIL_LOG_BACKUP_COUNT", 5)
-    EMAIL_LOG_INCLUDE_SUBJECT: bool = os.getenv("EMAIL_LOG_INCLUDE_SUBJECT", "false").lower() == "true"
+    EMAIL_LOG_INCLUDE_SUBJECT: bool = (
+        os.getenv("EMAIL_LOG_INCLUDE_SUBJECT", "false").lower() == "true"
+    )
     # Web Push: override VAPID keys via env vars (optional — auto-generated on first run otherwise)
     VAPID_PRIVATE_KEY: str = os.getenv("VAPID_PRIVATE_KEY", "")
     VAPID_PUBLIC_KEY: str = os.getenv("VAPID_PUBLIC_KEY", "")

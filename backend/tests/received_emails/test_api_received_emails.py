@@ -43,7 +43,15 @@ class TestReceivedEmailsApi:
         assert body["items"][0]["processing_details"] == {
             "parser_version": "v9",
             "duration_ms": 142,
-            "steps": [{"stage": "parse.airline", "status": "matched", "count": 1, "reason": None, "airline": None}],
+            "steps": [
+                {
+                    "stage": "parse.airline",
+                    "status": "matched",
+                    "count": 1,
+                    "reason": None,
+                    "airline": None,
+                }
+            ],
         }
         assert received_email_service.list_recent(uid + 9999) == []
 
