@@ -10,6 +10,7 @@ from backend.email_review.service import (
     CandidateClosedError,
     CandidateNotFoundError,
     EmailReviewService,
+    _email_text,
     _mask_sensitive,
 )
 from backend.integrations.llm.provider import EmailAiResult
@@ -35,6 +36,32 @@ class TestStructuredExtraction:
         assert "2027-05-01" in masked
         assert "secret" not in masked
         assert any(value == "PVNQDY" for value in substitutions.values())
+
+    def test_only_pnr_tokens_can_be_restored(self):
+        masked, substitutions = _mask_sensitive(
+            "Booking reference: PVNQDY\nPayment reference: PAY12345\n"
+            "Ticket number: TKT12345\nDate of birth: 1985-04-03\nCard number: 4111 1111 1111 1111"
+        )
+        assert any(value == "PVNQDY" for value in substitutions.values())
+        assert "PAY12345" not in masked and "TKT12345" not in masked
+        assert "1985-04-03" not in masked and "4111 1111 1111 1111" not in masked
+        assert all(value == "PVNQDY" for value in substitutions.values())
+
+    def test_ai_text_includes_pdf_and_allowlisted_calendar_without_duplicate_html(self):
+        class Message:
+            body = "Plain booking content"
+            html_body = "<p>Duplicate booking content</p>"
+            ics_texts = ["Flight: O66175\nDetails: guest@example.test http://secret\nDeparture (UTC): 20270501T100000Z"]
+
+            def get_pdf_text(self):
+                return "PDF ticket content"
+
+        text = _email_text(Message())
+        assert "Plain booking content" in text
+        assert "Duplicate booking content" not in text
+        assert "PDF ticket content" in text
+        assert "Flight: O66175" in text and "Departure (UTC):" in text
+        assert "guest@example.test" not in text and "Details:" not in text
 
     def test_provider_call_is_mocked_and_mixed_result_is_grounded(self, test_db, monkeypatch):
         seed_airports(test_db)
@@ -102,6 +129,26 @@ class TestStructuredExtraction:
                 "SELECT body_text FROM email_candidates WHERE id=?", (candidate["id"],)
             ).fetchone()
         assert "PVNQDY" not in stored_body
+
+    def test_duplicate_provider_reply_does_not_replace_saved_review_result(self, test_db, monkeypatch):
+        user_id = make_user(test_db)
+        from backend.integrations.llm import provider
+
+        provider.set_email_ai_consent(user_id, True)
+        monkeypatch.setenv("AI_EMAIL_MODE", "manual")
+        monkeypatch.setattr(provider, "email_provider_config", lambda: object())
+        service = EmailReviewService()
+        message = email()
+        assert service.consider_manual(message, user_id)
+        candidate = service._repository.get_by_message_id(user_id, message.message_id)
+        assert candidate
+        previous = [{"type": "flight", "flight_number": "O66175"}]
+        service._repository.set_ai_result(user_id, candidate["id"], "incomplete", previous, ["old warning"])
+        with patch.object(provider, "email_ai_json", return_value=EmailAiResult("duplicate")):
+            result = service.extract(user_id, candidate["id"])
+        assert result["outcome"] == "incomplete"
+        assert result["reservations"] == previous
+        assert result["warnings"] == ["old warning"]
 
 
 class TestSelectedMixedImport:
@@ -174,6 +221,27 @@ class TestSelectedMixedImport:
             assert conn.execute("SELECT COUNT(*) FROM trip_stays").fetchone()[0] == 0
         candidate = service._repository.get(user_id, candidate_id)
         assert candidate is not None and candidate["status"] == "pending"
+
+    def test_selected_duplicate_stays_and_excessive_nights_are_rejected(self, test_db):
+        seed_airports(test_db)
+        user_id = make_user(test_db)
+        trip_id = trip_service.create_trip(
+            user_id, "Existing trip", [], "2027-05-01", "2027-05-04", "FLN", "GRU"
+        )
+        service = EmailReviewService()
+        candidate_id = self._candidate(service, user_id)
+        stay = {
+            "type": "stay",
+            "name": "Hotel Example",
+            "check_in": "2027-05-01",
+            "check_out": "2027-05-04",
+            "booking_reference": "PVNQDY",
+        }
+        with pytest.raises(ValueError, match="duplicate stay"):
+            service.import_reservations(user_id, candidate_id, [stay, dict(stay)], trip_id=trip_id)
+        excessive = {**stay, "check_out": "2028-05-02"}
+        with pytest.raises(ValueError, match="longer than"):
+            service.import_reservations(user_id, candidate_id, [excessive], trip_id=trip_id)
 
     def test_stale_mixed_import_recovery_removes_preallocated_stays(self, test_db):
         from backend.database import db_write

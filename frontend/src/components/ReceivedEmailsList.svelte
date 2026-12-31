@@ -16,10 +16,11 @@
     /** Called once a mail was removed from the list on the server. */
     ondismiss?: (messageId: string) => void;
     onreupload?: (messageId: string, file: File) => void;
+    onmanualreview?: (messageId: string, file: File) => void;
     onreport?: (messageId: string) => void;
     busyMessageId?: string | null;
   }
-  const { items, ondismiss, onreupload, onreport, busyMessageId = null }: Props = $props();
+  const { items, ondismiss, onreupload, onmanualreview, onreport, busyMessageId = null }: Props = $props();
 
   async function dismiss(messageId: string) {
     try {
@@ -119,6 +120,18 @@
               (event.currentTarget as HTMLInputElement).value = '';
             }} />
           <span class="received-text">{$t('received.reupload_help')}</span>
+        {/if}
+        {#if onmanualreview && item.reason === 'incomplete_legs'}
+          <label class="received-action received-upload-label" for="received-ai-eml-{item.message_id}">
+            {$t('received.review_with_ai')}
+          </label>
+          <input id="received-ai-eml-{item.message_id}" class="received-file" type="file" accept=".eml,message/rfc822" disabled={busyMessageId === item.message_id}
+            aria-label={$t('received.review_with_ai')} onchange={(event) => {
+              const file = (event.currentTarget as HTMLInputElement).files?.[0];
+              if (file) onmanualreview?.(item.message_id, file);
+              (event.currentTarget as HTMLInputElement).value = '';
+            }} />
+          <span class="received-text">{$t('received.review_with_ai_help')}</span>
         {/if}
       </div>
       <button

@@ -88,6 +88,7 @@ class TestStartScheduler:
         assert "aircraft_sync" in ids
         assert "push_notifications" in ids
         assert "flight_status_sync" in ids
+        assert "email_ai_review_retry" in ids
 
 
 class TestStopScheduler:

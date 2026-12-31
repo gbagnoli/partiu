@@ -10,7 +10,12 @@ GET  /api/email-review/ignored-senders    — the senders the caller ignores (Se
 DELETE /api/email-review/ignored-senders/{domain} — stop ignoring one
 """
 
+import email as stdlib_email
+import email.utils
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, Field
 
 from ..auth import get_current_user
 from ..integrations.llm.parser import LlmUnreachableError
@@ -21,7 +26,6 @@ from .dto import (
     IgnoredSenderDTO,
     IgnoreResultDTO,
     ImportRequestDTO,
-    ImportResultDTO,
     StructuredImportRequestDTO,
     StructuredImportResultDTO,
     StructuredReviewDTO,
@@ -29,6 +33,10 @@ from .dto import (
 from .service import CandidateClosedError, CandidateNotFoundError, email_review_service
 
 router = APIRouter(prefix="/api/email-review", tags=["email-review"])
+
+
+class ManualEmailBody(BaseModel):
+    eml: str = Field(min_length=1, max_length=2_000_000)
 
 
 def _not_found():
@@ -44,15 +52,50 @@ def list_pending(response: Response, user: dict = Depends(get_current_user)):
     response.headers["Cache-Control"] = "private, no-store"
     consent = email_ai_consent(user["id"])
     configured = email_provider_config() is not None
+    mode = email_ai_mode()
     samples_available = _enabled(user["id"])
     return {
         "items": email_review_service.list_pending(user["id"]),
         "ai_available": llm_available(),
-        "structured_ai_available": configured and consent,
+        "structured_ai_available": configured and consent and mode != "disabled",
         "parser_samples_available": samples_available,
         "ai_consent": consent,
-        "ai_mode": email_ai_mode(),
+        "ai_mode": mode,
     }
+
+
+@router.post("/manual", status_code=201)
+def submit_manual(body: ManualEmailBody, response: Response, user: dict = Depends(get_current_user)):
+    """Submit an .eml for AI review only; never invoke native booking importers."""
+    from ..parsers.email_connector import EmailMessage, decode_header_value, get_email_body_and_html
+
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        raw = body.eml.encode("utf-8")
+        parsed = stdlib_email.message_from_bytes(raw)
+        text, html_body, pdfs, calendars = get_email_body_and_html(parsed)
+        date = None
+        date_header = parsed.get("Date")
+        if date_header:
+            try:
+                date = email.utils.parsedate_to_datetime(date_header)
+            except (TypeError, ValueError):
+                pass
+        message = EmailMessage(
+            message_id=parsed.get("Message-ID") or f"manual-{datetime.now(UTC).timestamp()}",
+            sender=decode_header_value(parsed.get("From") or ""),
+            subject=decode_header_value(parsed.get("Subject") or ""),
+            body=text,
+            date=date,
+            html_body=html_body,
+            pdf_attachments=pdfs,
+            raw_eml=raw,
+            ics_texts=calendars,
+        )
+        candidate_id = email_review_service.submit_manual(message, user["id"])
+        return {"candidate_id": candidate_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.get("/count", response_model=CountDTO)
@@ -140,12 +183,23 @@ def import_reservations(
         raise HTTPException(status_code=422, detail=str(error))
 
 
-@router.post("/{candidate_id}/import", response_model=ImportResultDTO)
+@router.post("/{candidate_id}/import")
 def import_legs(
-    candidate_id: str, body: ImportRequestDTO, response: Response, user: dict = Depends(get_current_user)
+    candidate_id: str,
+    body: ImportRequestDTO | StructuredImportRequestDTO,
+    response: Response,
+    user: dict = Depends(get_current_user),
 ):
     response.headers["Cache-Control"] = "private, no-store"
     try:
+        if isinstance(body, StructuredImportRequestDTO):
+            return email_review_service.import_reservations(
+                user["id"],
+                candidate_id,
+                [reservation.model_dump() for reservation in body.reservations],
+                trip_id=body.trip_id,
+                attach_parser_sample=body.attach_parser_sample,
+            )
         return email_review_service.import_legs(
             user["id"], candidate_id, [leg.model_dump() for leg in body.legs]
         )
