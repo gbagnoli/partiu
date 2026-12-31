@@ -42,12 +42,14 @@ def _load_eml(path: Path):
 
     for part in msg.walk():
         ct = part.get_content_type()
+        payload = part.get_payload(decode=True)
         if ct == "text/plain" and not body:
-            body = part.get_payload(decode=True).decode("utf-8", errors="replace")
+            body = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else ""
         elif ct == "text/html" and not html_body:
-            html_body = part.get_payload(decode=True).decode("utf-8", errors="replace")
+            html_body = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else ""
         elif ct == "application/pdf":
-            pdf_attachments.append(part.get_payload(decode=True))
+            if isinstance(payload, bytes):
+                pdf_attachments.append(payload)
 
     return EmailMessage(
         message_id=f"debug-{path.name}",
@@ -69,6 +71,94 @@ def _serialize_flight(f: dict) -> dict:
         else:
             out[k] = v
     return out
+
+
+def _replay(eml_path: Path) -> tuple[str | None, list[dict]]:
+    """Run the deterministic built-in readers without network or AI fallbacks."""
+    from backend.parsers.booking_com import extract_booking_com_stays
+    from backend.parsers.builtin_rules import get_builtin_rules
+    from backend.parsers.engine import extract_flights_from_email, match_rule_to_email, merge_flights
+    from backend.parsers.gds_eticket import extract_gds_eticket
+    from backend.parsers.schema_org import extract_flight_reservations, extract_lodging_reservations
+    from backend.parsers.trip_com import extract_trip_com_stays
+
+    email_msg = _load_eml(eml_path)
+    rules = sorted(get_builtin_rules(), key=lambda r: r.priority, reverse=True)
+    rule = match_rule_to_email(email_msg, rules)
+    flights = extract_flights_from_email(email_msg, rule) if rule else []
+    flights = merge_flights(flights, extract_gds_eticket(email_msg, rule))
+    if not flights:
+        flights = extract_flight_reservations(email_msg)
+    reservations = [{**flight, "_replay_type": "flight"} for flight in flights]
+    stays = (
+        extract_lodging_reservations(email_msg)
+        or extract_booking_com_stays(email_msg)
+        or extract_trip_com_stays(email_msg)
+    )
+    reservations.extend({**stay, "_replay_type": "stay"} for stay in stays)
+    return ("reservations" if reservations else None), reservations
+
+
+def _actual_value(reservation: dict, key: str):
+    key_map = {
+        "check_in": "check_in_datetime",
+        "check_out": "check_out_datetime",
+        "departure_airport": "departure_airport",
+        "arrival_airport": "arrival_airport",
+        "departure_time": "departure_datetime",
+        "arrival_time": "arrival_datetime",
+    }
+    value = reservation.get(key_map.get(key, key))
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
+def _compare(expected: dict, kind: str | None, actual: list[dict]) -> list[str]:
+    problems = []
+    reservations = expected["reservations"]
+    if kind is None:
+        problems.append("no built-in parser extracted a reservation")
+    if len(actual) != len(reservations):
+        problems.append(f"expected {len(reservations)} reservation(s), got {len(actual)}")
+    for i, wanted in enumerate(reservations[: len(actual)]):
+        actual_type = actual[i].get("_replay_type")
+        if actual_type != wanted["type"]:
+            problems.append(f"reservation {i}: expected type {wanted['type']!r}, got {actual_type!r}")
+            continue
+        for key, value in wanted.items():
+            if key == "type" or value is None:
+                continue
+            got = _actual_value(actual[i], key)
+            if isinstance(value, str) and isinstance(got, str) and key.endswith(("_time", "_in", "_out")):
+                matches = got.startswith(value)
+            else:
+                matches = got == value
+            if not matches:
+                problems.append(f"reservation {i} {key}: expected {value!r}, got {got!r}")
+    return problems
+
+
+def _generate_expected_test(eml_path: Path, expected: dict) -> str:
+    fixture_name = eml_path.name
+    encoded = json.dumps(expected, ensure_ascii=False, indent=2)
+    try:
+        fixture_path = eml_path.resolve().relative_to((ROOT / "backend/tests").resolve()).as_posix()
+    except ValueError:
+        fixture_path = f"fixtures/{fixture_name}"
+    return f'''"""Offline archived email replay regression."""
+import json
+from pathlib import Path
+
+from tools.parse_eml import _compare, _replay
+
+FIXTURE = Path(__file__).parent / {fixture_path!r}
+EXPECTED = json.loads({encoded!r})
+
+
+def test_archived_email_matches_expected_reservations():
+    kind, actual = _replay(FIXTURE)
+    problems = _compare(EXPECTED, kind, actual)
+    assert not problems, "\\n".join(problems)
+'''
 
 
 # ---------------------------------------------------------------------------
@@ -310,6 +400,9 @@ def main():
     parser = argparse.ArgumentParser(description="Parse a .eml file and inspect extracted flights.")
     parser.add_argument("eml", type=Path, help="Path to the .eml file")
     parser.add_argument("--generate-test", action="store_true", help="Scaffold a pytest test file")
+    parser.add_argument(
+        "--expected", type=Path, help="Archived expected.json with schema_version and reservations"
+    )
     parser.add_argument("--out", type=Path, default=None, help="Write generated test to this file")
     args = parser.parse_args()
 
@@ -317,11 +410,34 @@ def main():
         print(f"Error: file not found: {args.eml}", file=sys.stderr)
         sys.exit(1)
 
+    if args.expected:
+        expected = json.loads(args.expected.read_text())
+        if expected.get("schema_version") != 1 or not isinstance(expected.get("reservations"), list):
+            parser.error("expected file must have schema_version: 1 and a reservations array")
+        replay_kind, actual = _replay(args.eml)
+        problems = _compare(expected, replay_kind, actual)
+        print("Offline expected-data replay:")
+        if problems:
+            for problem in problems:
+                print(f"  FAIL  {problem}")
+        else:
+            print(f"  PASS  {len(actual)} {replay_kind} reservation(s) match expected.json")
+        if args.generate_test:
+            test_src = _generate_expected_test(args.eml, expected)
+            if args.out:
+                args.out.write_text(test_src)
+                print(f"  Test written to {args.out}")
+            else:
+                print("\n" + test_src)
+        if problems:
+            sys.exit(1)
+        return
+
     rule, flights = run(args.eml)
 
     if args.generate_test:
         if rule is None or not flights:
-            print("Cannot generate test: no rule matched or no flights extracted.", file=sys.stderr)
+            print("Cannot generate legacy test: no rule matched or no flights extracted. Use --expected to generate a regression before support exists.", file=sys.stderr)
             sys.exit(1)
         test_src = generate_test(args.eml, rule, flights)
         if args.out:
