@@ -65,6 +65,7 @@ from ..database import db_conn, db_write
 from ..integrations.photon import client as photon
 from ..parsers.booking_com import extract_booking_com_stays
 from ..parsers.kitinerary import extract_kitinerary_stays
+from ..parsers.marriott import extract_marriott_stays
 from ..parsers.schema_org import extract_lodging_reservations
 from ..parsers.trip_com import extract_trip_com_stays
 from ..utils import now_iso
@@ -370,14 +371,15 @@ def import_lodging_from_email(email_msg, user_id: int) -> list[str]:
     """
     from ..stays.service import stay_service
 
-    # Markup first: a typed reservation is the stronger evidence. Booking.com
-    # and Trip.com ship none, so their template readers are the fallback, each
+    # Markup first: a typed reservation is the stronger evidence.
+    # Booking.com, Trip.com and Marriott ship none, so their template readers are the fallback, each
     # gated on its own sender. KDE Itinerary's extractors come last: they cover
     # hotel chains and platforms we have no reader for.
     reservations = (
         extract_lodging_reservations(email_msg)
         or extract_booking_com_stays(email_msg)
         or extract_trip_com_stays(email_msg)
+        or extract_marriott_stays(email_msg)
         or extract_kitinerary_stays(email_msg)
     )
     if not reservations:

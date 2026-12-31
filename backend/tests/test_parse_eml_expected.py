@@ -13,6 +13,17 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 class TestExpectedReplay:
+    def test_marriott_confirmations_replay_as_stays(self):
+        for filename, reference in (
+            ("marriott_anonymized.eml", "70001234"),
+            ("marriott2_anonymized.eml", "70005678"),
+        ):
+            kind, rows = _replay(FIXTURES / filename)
+            assert kind == "reservations"
+            (stay,) = rows
+            assert stay["_replay_type"] == "stay"
+            assert stay["booking_reference"] == reference
+
     def test_loads_declared_charset_message_date_and_raw_mime(self, tmp_path):
         fixture = tmp_path / "charset.eml"
         fixture.write_bytes(

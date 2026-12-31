@@ -92,6 +92,7 @@ def _replay(eml_path: Path) -> tuple[str | None, list[dict]]:
     from backend.parsers.builtin_rules import get_builtin_rules
     from backend.parsers.engine import extract_flights_from_email, match_rule_to_email, merge_flights
     from backend.parsers.gds_eticket import extract_gds_eticket
+    from backend.parsers.marriott import extract_marriott_stays
     from backend.parsers.schema_org import extract_flight_reservations, extract_lodging_reservations
     from backend.parsers.trip_com import extract_trip_com_stays
 
@@ -107,6 +108,7 @@ def _replay(eml_path: Path) -> tuple[str | None, list[dict]]:
         extract_lodging_reservations(email_msg)
         or extract_booking_com_stays(email_msg)
         or extract_trip_com_stays(email_msg)
+        or extract_marriott_stays(email_msg)
     )
     reservations.extend({**stay, "_replay_type": "stay"} for stay in stays)
     return ("reservations" if reservations else None), reservations

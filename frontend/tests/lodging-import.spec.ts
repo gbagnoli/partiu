@@ -15,6 +15,8 @@
  */
 
 import { test, expect, request, type APIRequestContext } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { ACCOUNTS } from './support/accounts';
 
 const BASE = 'http://localhost:8000';
@@ -91,8 +93,8 @@ async function uploadEml(ctx: APIRequestContext, name: string, buffer: Buffer) {
   });
 }
 
-type Stay = { booking_reference: string | null; check_in_date: string; check_out_date: string;
-              place: { name: string; country_code: string | null } };
+type Stay = { trip_id: string; booking_reference: string | null; check_in_date: string; check_out_date: string;
+              kind: string; place: { name: string; country_code: string | null } };
 
 /** GET /api/trips/{id}/stays returns a bare array, not an envelope. */
 async function staysFor(ctx: APIRequestContext, tripId: string): Promise<Stay[]> {
@@ -272,6 +274,53 @@ test('a Trip.com hotel confirmation imports a stay with no markup to read', asyn
   expect(matches[0].place.name).toBe(TRIP_PROPERTY);
   expect(matches[0].check_in_date).toBe('2027-10-06');
   expect(matches[0].check_out_date).toBe('2027-10-09');
+
+  await ctx!.dispose();
+});
+
+test('a Marriott confirmation imports a hotel, stated expense, and stays idempotent', async () => {
+  const ctx = await loginContext();
+  expect(ctx).not.toBeNull();
+  if (!ctx) throw new Error('Could not sign in as the seeded lodging account');
+
+  const eml = readFileSync(resolve(process.cwd(), '../backend/tests/fixtures/marriott_anonymized.eml'));
+  const first = await uploadEml(ctx!, 'marriott.eml', eml);
+  expect(first.ok()).toBeTruthy();
+  const second = await uploadEml(ctx!, 'marriott-again.eml', eml);
+  expect(second.ok()).toBeTruthy();
+
+  const matches: Stay[] = [];
+  const trips = (await (await ctx!.get('/api/trips')).json()).trips ?? [];
+  for (const trip of trips) {
+    matches.push(...(await staysFor(ctx!, trip.id)).filter((s) => s.booking_reference === '70001234'));
+  }
+  expect(matches).toHaveLength(1);
+  expect(matches[0].kind).toBe('hotel');
+  expect(matches[0].place.name).toBe('Harborlight Meridian Hotel');
+  const expenses = await (await ctx!.get(`/api/trips/${matches[0].trip_id}/expenses`)).json();
+  expect(expenses.filter((e: { description: string }) => e.description === matches[0].place.name)).toHaveLength(1);
+  expect(expenses.find((e: { description: string }) => e.description === matches[0].place.name)).toMatchObject({ amount: 200, currency: 'CAD' });
+
+  await ctx!.dispose();
+});
+
+test('a forwarded Marriott confirmation imports from its original headers', async () => {
+  const ctx = await loginContext();
+  expect(ctx).not.toBeNull();
+  if (!ctx) throw new Error('Could not sign in as the seeded lodging account');
+
+  const eml = readFileSync(resolve(process.cwd(), '../backend/tests/fixtures/marriott2_anonymized.eml'));
+  const res = await uploadEml(ctx!, 'marriott-forwarded.eml', eml);
+  expect(res.ok()).toBeTruthy();
+
+  const trips = (await (await ctx!.get('/api/trips')).json()).trips ?? [];
+  const matches: Stay[] = [];
+  for (const trip of trips) {
+    matches.push(...(await staysFor(ctx!, trip.id)).filter((s) => s.booking_reference === '70005678'));
+  }
+  expect(matches).toHaveLength(1);
+  expect(matches[0].kind).toBe('hotel');
+  expect(matches[0].place.name).toBe('Cypress Lane Courtyard Hotel');
 
   await ctx!.dispose();
 });

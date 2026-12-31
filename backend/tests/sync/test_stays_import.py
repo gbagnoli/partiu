@@ -621,6 +621,28 @@ class TestPriceBecomesAnExpense:
         import_lodging_from_email(email, user_id)
         assert len(self._expenses(conn)) == 1
 
+    def test_marriott_price_imports_as_hotel_and_reimport_is_idempotent(self, conn):
+        from conftest import load_eml_as_email_message
+
+        from backend.sync.stays_import import import_lodging_from_email
+
+        user_id = _make_user(conn)
+        email = load_eml_as_email_message("marriott_anonymized.eml")
+        (stay_id,) = import_lodging_from_email(email, user_id)
+        assert import_lodging_from_email(email, user_id) == []
+
+        stay = conn.execute("SELECT * FROM trip_stays WHERE id = ?", (stay_id,)).fetchone()
+        assert stay["kind"] == "hotel"
+        assert (stay["price_amount"], stay["price_currency"]) == (200.0, "CAD")
+        (expense,) = self._expenses(conn)
+        assert (expense["amount"], expense["currency"], expense["description"]) == (
+            200.0,
+            "CAD",
+            stay["name"],
+        )
+        assert len(conn.execute("SELECT id FROM trip_stays").fetchall()) == 1
+        assert len(self._expenses(conn)) == 1
+
     def test_a_stay_imported_before_prices_gets_its_expense_on_rescan(self, conn):
         from conftest import load_anonymized_fixture
 

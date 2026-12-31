@@ -124,6 +124,25 @@ def test_booking_com_car_confirmation_is_downloaded(monkeypatch):
     assert [msg_id for msg_id, parts in fake.fetches if parts == "(RFC822)"] == [b"1"]
 
 
+@pytest.mark.parametrize(
+    ("sender", "subject"),
+    [
+        ("Marriott <confirmation@res-marriott.com>", "Reservation Confirmation #12345678 for PROPERTY"),
+        ("traveller@example.com", "Fwd: Reservation Confirmation #12345678 for PROPERTY"),
+    ],
+)
+def test_marriott_reservation_confirmation_is_downloaded(monkeypatch, sender, subject):
+    """The reader needs direct Marriott mail and forwarded copies to reach sync."""
+    fake = FakeImap({b"1": _raw(1, sender, subject)})
+    monkeypatch.setattr(email_connector, "connect_imap", lambda *a, **k: fake)
+
+    result = _fetch(sender_patterns=[r"@res-marriott\.com(?:>|$)"])
+
+    assert result.success
+    assert [m.message_id for m in result.emails] == ["<m1@example.com>"]
+    assert [msg_id for msg_id, parts in fake.fetches if parts == "(RFC822)"] == [b"1"]
+
+
 def test_progress_is_reported_in_steps_and_at_the_end(server):
     for n in range(4, 61):
         server.messages[str(n).encode()] = _raw(n, "news@shop.example", "Weekly news")

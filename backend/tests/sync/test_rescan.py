@@ -248,3 +248,54 @@ class TestStructuralReadersAreFetched:
         assert _matches_flight_filter(email.sender, email.subject, calls[0]["sender_patterns"])
         assert conn.execute("SELECT COUNT(*) FROM trip_car_rentals").fetchone()[0] == 1
         conn.close()
+
+    def test_marriott_sender_is_in_the_actual_sync_fetch_patterns(self, test_db, monkeypatch):
+        """A display-name From and neutral subject still pass the real sync filter."""
+        from backend.parsers.email_connector import _matches_flight_filter
+        from backend.sync.pipeline import run_email_sync_for_user
+
+        conn = _user(test_db)
+        email = EmailMessage(
+            message_id="<marriott-filter@example.com>",
+            sender="Marriott <reservations@res-marriott.com>",
+            subject="PROPERTY",
+            body="",
+            date=datetime.now(UTC),
+        )
+        calls = []
+
+        def fetch(**kwargs):
+            calls.append(kwargs)
+            return ImapFetchResult(success=True, emails=[], error=None)
+
+        monkeypatch.setattr("backend.sync.pipeline.fetch_emails_imap", fetch)
+        run_email_sync_for_user(_creds())
+
+        assert calls
+        assert _matches_flight_filter(email.sender, email.subject, calls[0]["sender_patterns"])
+        conn.close()
+
+    def test_forwarded_marriott_mail_reaches_stay_import_on_sync(self, test_db, monkeypatch):
+        from unittest.mock import patch
+
+        from conftest import load_eml_as_email_message
+
+        from backend.parsers.email_connector import _matches_flight_filter
+        from backend.sync.pipeline import run_email_sync_for_user
+
+        conn = _user(test_db)
+        email = load_eml_as_email_message("marriott2_anonymized.eml")
+        calls = []
+
+        def fetch(**kwargs):
+            calls.append(kwargs)
+            return ImapFetchResult(success=True, emails=[email], error=None)
+
+        monkeypatch.setattr("backend.sync.pipeline.fetch_emails_imap", fetch)
+        with patch("backend.sync.stays_import._geocode", return_value=(None, None, None)):
+            run_email_sync_for_user(_creds())
+
+        assert calls
+        assert _matches_flight_filter(email.sender, email.subject, calls[0]["sender_patterns"])
+        assert conn.execute("SELECT COUNT(*) FROM trip_stays").fetchone()[0] == 1
+        conn.close()

@@ -228,6 +228,10 @@ class TestNoEmailAddresses:
         for name, texts in fixture_texts.items():
             for label, text in texts:
                 for addr in _EMAIL_RE.findall(text):
+                    # The forwarded confirmations need the original sender domain.
+                    # Allow only the synthetic reservations mailbox.
+                    if addr.lower() == "reservations@res-marriott.com":
+                        continue
                     domain = addr.split("@", 1)[1].lower()
                     if domain.endswith(_ASSET_SUFFIXES):
                         continue
