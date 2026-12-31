@@ -49,6 +49,7 @@ Want to try it before self-hosting? A public demo is available at:
 
 ### Trips
 - Flights are grouped into trips automatically, by booking reference and time proximity; trips and flights can also be created and edited by hand
+- Give each trip a banner photo by uploading an image or choosing a public-domain or CC0 photo from Wikimedia Commons
 - One itinerary per trip with flights, trains, buses, ferries and drives together, grouped into outbound / getting around / return, with layover times
 - Stays (hotels, Airbnbs, hostels) and car rentals, each in its own section, with uncovered nights flagged
 - A map of every trip: flights as great-circle arcs, ground legs as dashed lines

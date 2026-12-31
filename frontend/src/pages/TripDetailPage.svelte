@@ -48,6 +48,7 @@
   import TopNav from "../components/TopNav.svelte";
   import ImmichAlbumButton from "../components/ImmichAlbumButton.svelte";
   import TripMap from "../components/TripMap.svelte";
+  import TripImagePicker from "../components/TripImagePicker.svelte";
   import TripDayPlanner from "../components/TripDayPlanner.svelte";
   import ConfirmModal from "../components/ConfirmModal.svelte";
   import { t } from "../lib/i18n";
@@ -123,28 +124,17 @@
 
   // ---- Destination image ----
   let refreshingImage = $state(false);
-  let imageRetried = false;
-
-  async function handleImageError(e: Event) {
+  function handleImageError(e: Event) {
     const cover = (e.currentTarget as HTMLElement).closest(
       ".trip-detail-cover",
     ) as HTMLElement;
-    if (imageRetried) {
-      cover.style.display = "none";
-      return;
-    }
-    imageRetried = true;
-    try {
-      await tripsApi.refreshImage(params.id);
-      tripImageBust.bust(params.id);
-    } catch {
-      cover.style.display = "none";
-    }
+    cover.style.display = "none";
   }
 
   async function refreshImage(e: MouseEvent) {
     e.stopPropagation();
     if (!trip) return;
+    if (!window.confirm($t("trip_image.confirm_random"))) return;
     refreshingImage = true;
     try {
       await tripsApi.refreshImage(trip.id);
@@ -692,7 +682,7 @@
               ) as HTMLElement
             ).style.display = "";
           }}
-          onerror={(e) => handleImageError(e)}
+          onerror={handleImageError}
         />
         <button
           class="trip-card-img-refresh"
@@ -704,6 +694,7 @@
           {refreshingImage ? "…" : "↻"}
         </button>
       </div>
+      <TripImagePicker tripId={trip.id} />
       <div class="trip-header-route">{trip.name}</div>
       {#if dateRange}
         <div class="trip-header-dates">
