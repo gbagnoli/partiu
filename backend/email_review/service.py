@@ -40,22 +40,29 @@ _MASK = re.compile(r"\[LOCAL_PRIVATE_(\d+)\]")
 
 
 def _mask_sensitive(source: str) -> tuple[str, dict[str, str]]:
-    """Mask contact details and labeled PNRs before an AI request."""
+    """Mask personal data; only explicit booking references can be restored."""
     substitutions: dict[str, str] = {}
+    counter = 0
 
-    def store(value: str) -> str:
-        token = f"[LOCAL_PRIVATE_{len(substitutions)}]"
-        substitutions[token] = value
+    def store(value: str, *, restore: bool = False) -> str:
+        nonlocal counter
+        token = f"[LOCAL_PRIVATE_{counter}]"
+        counter += 1
+        if restore:
+            substitutions[token] = value
         return token
 
     text = re.sub(
-        r"(?im)(booking\s*(?:reference|code)|reservation\s*(?:number|code)|pnr|c[oó]digo\s+da\s+reserva)\s*[:#-]?\s*([A-Z0-9-]{5,12})",
-        lambda match: match.group(1) + ": " + store(match.group(2)),
+        r"(?im)(booking\s*(?:reference|code|number)|reservation\s*(?:reference|number|code)|confirmation\s*(?:reference|number|code)|record\s+locator|pnr|c[oó]digo\s+da\s+reserva)\s*[:#-]?\s*([A-Z0-9-]{5,20})",
+        lambda match: match.group(1) + ": " + store(match.group(2), restore=True),
         source,
     )
     text = re.sub(r"https?://\S+", "[URL_REMOVED]", text, flags=re.I)
     text = re.sub(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", lambda m: store(m.group(0)), text, flags=re.I)
-    text = re.sub(r"(?im)((?:passenger|traveller|traveler|guest)\s*(?:name)?\s*[:#-]\s*)([^\r\n<]{2,80})", lambda m: m.group(1) + store(m.group(2)), text)
+    text = re.sub(r"(?im)((?:passenger|traveller|traveler|guest|customer|name)\s*(?:name)?\s*[:#-]\s*)([^\r\n<]{2,80})", lambda m: m.group(1) + store(m.group(2)), text)
+    text = re.sub(r"(?im)((?:date\s+of\s+birth|birth\s+date|dob|birthday)\s*[:#-]\s*)([^\r\n]{4,40})", lambda m: m.group(1) + store(m.group(2)), text)
+    text = re.sub(r"(?im)((?:card|payment|account)\s*(?:number|no\.?|reference|details)\s*[:#-]\s*)([^\r\n]{4,40})", lambda m: m.group(1) + store(m.group(2)), text)
+    text = re.sub(r"(?im)((?:ticket|e-ticket)\s*(?:number|no\.?|id)\s*[:#-]\s*)([^\r\n]{4,40})", lambda m: m.group(1) + store(m.group(2)), text)
     text = re.sub(
         r"(?<!\w)(?!\d{4}-\d{2}-\d{2}\b)(?:\+?\d[\d ()-]{7,}\d)(?!\w)",
         lambda m: store(m.group(0)),
@@ -108,11 +115,26 @@ def _stay_local_datetime(value: str | None, field: str) -> str:
 def _email_text(email_msg) -> str:
     body = getattr(email_msg, "body", "") or ""
     html = getattr(email_msg, "html_body", "") or ""
-    if html:
+    if not body.strip() and html:
         from ..parsers.email_connector import html_to_text
 
-        body = body + "\n" + html_to_text(html)
-    return body
+        body = html_to_text(html)
+    chunks = [body]
+    get_pdf_text = getattr(email_msg, "get_pdf_text", None)
+    if callable(get_pdf_text):
+        try:
+            pdf_text = get_pdf_text()
+        except Exception:
+            pdf_text = ""
+        if pdf_text:
+            chunks.append("PDF attachment text:\n" + pdf_text)
+    for calendar in getattr(email_msg, "ics_texts", None) or []:
+        # The connector's calendar summary may include a free-form DESCRIPTION.
+        # Keep only useful, structured event fields and drop that description.
+        allowed = [line for line in str(calendar).splitlines() if line.startswith(("Flight:", "Departure (UTC):", "Arrival (UTC):"))]
+        if allowed:
+            chunks.append("Calendar itinerary:\n" + "\n".join(allowed))
+    return "\n\n".join(chunks)
 
 
 class EmailReviewService:
@@ -224,9 +246,12 @@ class EmailReviewService:
         if mode == "disabled" or (automatic and mode != "review"):
             self._repository.set_ai_result(user_id, candidate_id, "disabled")
             return {"outcome": "disabled", "reservations": [], "warnings": []}
-        source = (candidate.get("body_text") or "")[:_MAX_BODY]
-        masked, substitutions = _mask_sensitive(source)
         date = candidate.get("email_date") or ""
+        # Bound the entire user payload, including subject/body/attachments and
+        # date header, instead of truncating the email then appending metadata.
+        source_budget = max(0, _MAX_BODY - len(date) - 32)
+        source = (candidate.get("body_text") or "")[:source_budget]
+        masked, substitutions = _mask_sensitive(source)
         user_prompt = f"Email date: {date}\nEmail subject and body:\n{masked}"
         result = email_ai_json(
             user_id,
@@ -280,6 +305,10 @@ class EmailReviewService:
 
     def submit_manual(self, email_msg, user_id: int) -> str:
         """Save a deliberately submitted message and return its review id."""
+        from ..integrations.llm.provider import email_ai_mode, email_provider_config
+
+        if email_ai_mode() == "disabled" or email_provider_config() is None or not self.consent(user_id):
+            raise ValueError("Configure the email AI provider and enable consent before manual review")
         if not self.consider_manual(email_msg, user_id):
             message_id = getattr(email_msg, "message_id", None)
             candidate = self._repository.get_by_message_id(user_id, message_id) if message_id else None
@@ -527,6 +556,7 @@ class EmailReviewService:
         """Validate then atomically claim and import user-confirmed mixed bookings."""
         from ..database import db_conn
         from ..flights.service import flight_service
+        from ..stays.domain import MAX_NIGHTS
         from ..stays.service import stay_service
         from ..sync.grouping import auto_group_flights
         from ..utils.dates import validate_flight_number
@@ -566,6 +596,8 @@ class EmailReviewService:
                 check_out = datetime.fromisoformat(check_out_str)
                 if check_out <= check_in:
                     raise ValueError(f"Reservation {i}: check-out must follow check-in")
+                if (check_out.date() - check_in.date()).days > MAX_NIGHTS:
+                    raise ValueError(f"Reservation {i}: a stay cannot be longer than {MAX_NIGHTS} nights")
                 country_code = reservation.get("country_code")
                 if country_code and not re.fullmatch(r"[A-Za-z]{2}", country_code):
                     raise ValueError(f"Reservation {i}: country code must have two letters")
@@ -585,6 +617,7 @@ class EmailReviewService:
         if trip_id:
             stay_reservations = [r for r in reservations if r["type"] == "stay"]
             if stay_reservations:
+                selected_stays: set[tuple[str, str, str, str]] = set()
                 with db_conn() as conn:
                     existing_stays = conn.execute(
                         "SELECT name,check_in_date,check_out_date,booking_reference FROM trip_stays WHERE trip_id=?",
@@ -595,6 +628,10 @@ class EmailReviewService:
                     check_in = _stay_local_datetime(reservation["check_in"], "check-in")[:10]
                     check_out = _stay_local_datetime(reservation["check_out"], "check-out")[:10]
                     reference = (reservation.get("booking_reference") or "").upper()
+                    signature = (name, check_in, check_out, reference)
+                    if signature in selected_stays:
+                        raise ValueError("The selected reservations contain a duplicate stay")
+                    selected_stays.add(signature)
                     if any(
                         " ".join(row["name"].split()).casefold() == name
                         and row["check_in_date"] == check_in

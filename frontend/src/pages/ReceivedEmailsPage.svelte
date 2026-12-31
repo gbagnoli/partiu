@@ -2,7 +2,7 @@
   /* Every mail the user sent to their Partiu address in the last 90 days and
    * what became of it (backend/received_emails). Opening it marks them seen,
    * which clears the line on the trips list. */
-  import { receivedEmailsApi, syncApi, type ReceivedEmail } from '../api/client';
+  import { emailReviewApi, receivedEmailsApi, syncApi, type ReceivedEmail } from '../api/client';
   import TopNav from '../components/TopNav.svelte';
   import EmptyState from '../components/EmptyState.svelte';
   import LoadingScreen from '../components/LoadingScreen.svelte';
@@ -14,6 +14,7 @@
   let loadError = $state('');
   let items = $state<ReceivedEmail[]>([]);
   let address = $state<string | null>(null);
+  let manualReviewAvailable = $state(false);
   // Removed here: a refresh that started before the removal must not bring
   // them back.
   const gone = new Set<string>();
@@ -39,6 +40,11 @@
       if (mine !== generation) return;
       address = r.forward_address;
       show(r.items);
+      try {
+        manualReviewAvailable = (await emailReviewApi.list()).structured_ai_available ?? false;
+      } catch {
+        manualReviewAvailable = false;
+      }
     } catch (err) {
       // A failed refresh keeps what is shown; only a first load shows the error.
       if (mine === generation && !items.length) loadError = (err as Error).message;
@@ -100,6 +106,18 @@
       busyMessageId = null;
     }
   }
+
+  async function manualReview(_messageId: string, file: File) {
+    busyMessageId = _messageId;
+    try {
+      await emailReviewApi.submitManual(await file.text());
+      toasts.show($t('received.review_with_ai_success'), 'success');
+    } catch {
+      toasts.show($t('received.review_with_ai_error'), 'error');
+    } finally {
+      busyMessageId = null;
+    }
+  }
 </script>
 
 <TopNav title={$t('received.title')} backHref="#/trips" />
@@ -121,6 +139,7 @@
         {busyMessageId}
         onreport={reportIncomplete}
         onreupload={reupload}
+        onmanualreview={manualReviewAvailable ? manualReview : undefined}
         ondismiss={(id) => {
           gone.add(id);
           items = items.filter((i) => i.message_id !== id);

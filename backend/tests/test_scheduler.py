@@ -24,7 +24,7 @@ class TestStartScheduler:
         start_scheduler()
         assert sched_mod._scheduler is None
 
-    def test_starts_with_two_jobs(self, test_db, monkeypatch):
+    def test_starts_with_expected_jobs(self, test_db, monkeypatch):
         import backend.config as cfg
         import backend.scheduler as sched_mod
 
@@ -37,7 +37,8 @@ class TestStartScheduler:
 
                 start_scheduler()
         mock_sched.start.assert_called_once()
-        assert mock_sched.add_job.call_count == 4
+        job_ids = {call.kwargs.get("id") for call in mock_sched.add_job.call_args_list}
+        assert {"email_sync", "aircraft_sync", "push_notifications", "flight_status_sync", "email_ai_review_retry"} <= job_ids
 
     def test_uses_sync_interval_from_settings(self, test_db, monkeypatch):
         import backend.config as cfg
@@ -61,6 +62,7 @@ class TestStartScheduler:
         assert "aircraft_sync" in ids
         assert "push_notifications" in ids
         assert "flight_status_sync" in ids
+        assert "email_ai_review_retry" in ids
 
 
 class TestStopScheduler:

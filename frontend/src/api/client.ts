@@ -879,6 +879,7 @@ export interface StructuredReviewResult {
 
 export const emailReviewApi = {
   list: () => get<{ items: ReviewCandidate[]; ai_available: boolean; structured_ai_available?: boolean; ai_consent?: boolean; ai_mode?: string; parser_samples_available?: boolean }>('/api/email-review'),
+  submitManual: (eml: string) => post<{ candidate_id: string }>('/api/email-review/manual', { eml }),
   count: () => get<{ count: number }>('/api/email-review/count'),
   draft: (id: string) =>
     post<{ legs: (ReviewLeg & { doubts: Record<string, string> })[] }>(`/api/email-review/${id}/draft`),

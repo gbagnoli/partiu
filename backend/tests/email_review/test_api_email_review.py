@@ -24,6 +24,52 @@ class TestEmailReviewApi:
         assert auth_client.get("/api/email-review").headers["cache-control"] == "private, no-store"
         assert auth_client.get("/api/email-review/count").json() == {"count": 1}
 
+    def test_manual_eml_submission_is_authenticated_review_only(self, test_db, auth_client, monkeypatch):
+        from backend.integrations.llm import provider
+
+        user_id = auth_client.get("/api/auth/me").json()["id"]
+        provider.set_email_ai_consent(user_id, True)
+        monkeypatch.setattr(provider, "email_ai_mode", lambda: "manual")
+        monkeypatch.setattr(provider, "email_provider_config", lambda: object())
+        raw = (
+            "From: agent@example.test\nMessage-ID: <manual@example.test>\n"
+            "Subject: Partial booking\nContent-Type: text/plain; charset=utf-8\n\n"
+            "TP123 FLN 2027-05-01 10:00 GRU 11:00"
+        )
+        response = auth_client.post("/api/email-review/manual", json={"eml": raw})
+        assert response.status_code == 201
+        candidate = email_review_service._repository.get(user_id, response.json()["candidate_id"])
+        assert candidate and candidate["manual_only"]
+        assert auth_client.get("/api/email-review").json()["items"][0]["manual_only"]
+
+    def test_typed_import_payload_works_on_legacy_import_path(self, test_db, auth_client):
+        cid = _offer(test_db, auth_client)
+        from backend.email_review import routes
+
+        with patch.object(
+            routes.email_review_service,
+            "import_reservations",
+            return_value={"flight_ids": ["f"], "stay_ids": [], "trip_ids": []},
+        ) as importer:
+            response = auth_client.post(
+                f"/api/email-review/{cid}/import",
+                json={
+                    "reservations": [
+                        {
+                            "type": "flight",
+                            "flight_number": "TP123",
+                            "departure_airport": "FLN",
+                            "arrival_airport": "GRU",
+                            "departure_time": "2027-05-01T10:00",
+                            "arrival_time": "2027-05-01T11:00",
+                        }
+                    ]
+                },
+            )
+        assert response.status_code == 200
+        assert response.json() == {"flight_ids": ["f"], "stay_ids": [], "trip_ids": []}
+        importer.assert_called_once()
+
     def test_dismiss(self, test_db, auth_client):
         cid = _offer(test_db, auth_client)
         assert auth_client.post(f"/api/email-review/{cid}/dismiss").status_code == 204
