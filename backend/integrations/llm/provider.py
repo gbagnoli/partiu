@@ -155,7 +155,7 @@ def email_provider_config() -> AiConfig | None:
         elif provider == "ollama":
             base_url = base_url or os.getenv("OLLAMA_URL", "").strip()
             model = model or os.getenv("OLLAMA_MODEL", "").strip()
-        if not model or (provider in {"openai", "openai-compatible"} and not base_url):
+        if not model or (provider in {"openai", "openai-compatible", "ollama"} and not base_url):
             return None
         if provider == "openai" and not api_key:
             return None
@@ -181,35 +181,55 @@ def _reserve_request(user_id: int, message_id: str, config: AiConfig, schema: di
     ).hexdigest()
     schema_identity = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
     with db_write() as conn:
+        # Claim quota and request state under SQLite's cross-process write lock.
+        conn.execute("BEGIN IMMEDIATE")
         existing = conn.execute("SELECT * FROM email_ai_requests WHERE user_id=? AND message_id=?",
                                 (user_id, message_id)).fetchone()
+        new_cycle = False
         if existing:
             stale = (existing["outcome"] == "running" and
                      existing["updated_at"] < (datetime.now(UTC) - timedelta(minutes=5)).isoformat())
-            due_retry = (existing["outcome"] in {"timeout", "unreachable", "rate_limited"}
-                         and existing["next_retry_at"] and existing["next_retry_at"] <= now)
+            running = existing["outcome"] == "running"
             identities_match = (existing["config_identity"] == config_identity and
                                 existing["schema_identity"] == schema_identity)
-            if existing["attempts"] >= MAX_ATTEMPTS or existing["outcome"] == "running":
-                # Only a genuinely stale in-flight claim can be recovered.
-                if not stale or existing["attempts"] >= MAX_ATTEMPTS:
+            changed_identity = not identities_match
+            due_retry = (identities_match and
+                         existing["outcome"] in {"timeout", "unreachable", "rate_limited"}
+                         and existing["next_retry_at"] and existing["next_retry_at"] <= now)
+            if running:
+                # Manual retries and changed identities never steal a live claim.
+                if not stale:
                     return False
-            if not (stale or (manual_retry and existing["outcome"] != "running") or
-                    (identities_match and due_retry)):
+                if changed_identity:
+                    new_cycle = True
+                elif existing["attempts"] >= MAX_ATTEMPTS:
+                    return False
+            elif changed_identity:
+                new_cycle = True
+            elif manual_retry:
+                # An explicit user retry starts another bounded cycle, even
+                # after three automatic attempts or a response that downstream
+                # validation could not use.
+                new_cycle = True
+            elif not (due_retry and existing["attempts"] < MAX_ATTEMPTS):
                 return False
-        row = conn.execute("SELECT calls FROM email_ai_daily_usage WHERE user_id=? AND usage_date=?",
-                           (user_id, today)).fetchone()
-        if row and row["calls"] >= daily_limit():
-            return False
+
         conn.execute("""INSERT INTO email_ai_daily_usage(user_id,usage_date,calls)
-            VALUES(?,?,1) ON CONFLICT(user_id,usage_date) DO UPDATE SET calls=calls+1""",
-                     (user_id, today))
+            VALUES(?,?,0) ON CONFLICT(user_id,usage_date) DO NOTHING""", (user_id, today))
+        changed = conn.execute(
+            "UPDATE email_ai_daily_usage SET calls=calls+1 "
+            "WHERE user_id=? AND usage_date=? AND calls < ?",
+            (user_id, today, daily_limit()),
+        ).rowcount
+        if not changed:
+            return False
         if existing:
             conn.execute("""UPDATE email_ai_requests SET usage_date=?, outcome='running',
-                updated_at=?, next_retry_at=NULL, attempts=attempts+1,
+                updated_at=?, next_retry_at=NULL,
+                attempts=CASE WHEN ? THEN 1 ELSE attempts+1 END,
                 config_identity=?, schema_identity=?
                 WHERE user_id=? AND message_id=?""",
-                         (today, now, config_identity, schema_identity, user_id, message_id))
+                         (today, now, int(new_cycle), config_identity, schema_identity, user_id, message_id))
         else:
             conn.execute("""INSERT INTO email_ai_requests(user_id,message_id,usage_date,outcome,
                 updated_at,next_retry_at,attempts,config_identity,schema_identity)
@@ -267,20 +287,27 @@ def _reserve_retry(user_id: int, message_id: str) -> bool:
 
     today = datetime.now(UTC).date().isoformat()
     with db_write() as conn:
-        row = conn.execute("SELECT calls FROM email_ai_daily_usage WHERE user_id=? AND usage_date=?",
-                           (user_id, today)).fetchone()
-        if not row or row["calls"] >= daily_limit():
-            return False
+        conn.execute("BEGIN IMMEDIATE")
         request = conn.execute(
-            "SELECT attempts FROM email_ai_requests WHERE user_id=? AND message_id=?",
+            "SELECT attempts,outcome FROM email_ai_requests WHERE user_id=? AND message_id=?",
             (user_id, message_id),
         ).fetchone()
-        if not request or request["attempts"] >= MAX_ATTEMPTS:
+        if not request or request["outcome"] != "running" or request["attempts"] >= MAX_ATTEMPTS:
             return False
-        conn.execute("UPDATE email_ai_daily_usage SET calls=calls+1 WHERE user_id=? AND usage_date=?",
-                     (user_id, today))
-        conn.execute("UPDATE email_ai_requests SET attempts=attempts+1 WHERE user_id=? AND message_id=?",
-                     (user_id, message_id))
+        changed = conn.execute(
+            "UPDATE email_ai_daily_usage SET calls=calls+1 "
+            "WHERE user_id=? AND usage_date=? AND calls < ?",
+            (user_id, today, daily_limit()),
+        ).rowcount
+        if not changed:
+            return False
+        changed = conn.execute(
+            "UPDATE email_ai_requests SET attempts=attempts+1 "
+            "WHERE user_id=? AND message_id=? AND outcome='running' AND attempts < ?",
+            (user_id, message_id, MAX_ATTEMPTS),
+        ).rowcount
+        if not changed:
+            return False
     return True
 
 
