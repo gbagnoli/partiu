@@ -37,6 +37,7 @@ from .limiter import limiter
 from .middleware import FirstRunMiddleware
 from .notifications import routes as notifications_routes
 from .packing import routes as packing_routes
+from .parser_samples import routes as parser_samples_routes
 from .planner import routes as planner_routes
 from .presence import routes as presence_routes
 from .presence.middleware import RevisionMiddleware
@@ -183,6 +184,7 @@ app.include_router(trips_routes.cities_router)
 app.include_router(flights_routes.router)
 app.include_router(sync_routes.router)
 app.include_router(email_review_routes.router)
+app.include_router(parser_samples_routes.router)
 app.include_router(received_emails_routes.router)
 app.include_router(settings_routes.router)
 app.include_router(airports_routes.router)

@@ -10,15 +10,13 @@ What it replaces automatically:
   - Display names in From/To/Cc headers
   - Email addresses  →  bob.test@example.com
   - Phone numbers    →  +1-555-000-0000
-  - Booking references in the subject line are left as-is (they are not PII)
+  - Booking / ticket references and payment identifiers
+  - Tracking links and user-bearing HTML attributes
+  - Binary MIME attachments (removed; the output is marked incomplete)
   - Authentication/crypto headers (ARC, DKIM, SPF) stripped — useless for testing
 
-What you must review manually afterwards:
-  - The passenger name may appear in unexpected places in the HTML
-  - Passport / ID numbers (rare in emails but possible)
-  - Loyalty programme numbers
-  - Credit card last 4 digits
-  - Home address (rare)
+Review the output before sharing it. Automatic scrubbing cannot prove that
+unusual template-specific fields contain no personal information.
 
 Usage:
     python tools/anonymize_eml.py original.eml
@@ -34,6 +32,10 @@ import re
 import sys
 import urllib.parse
 from pathlib import Path
+
+# Direct invocation puts `tools/`, not the project root, on sys.path.
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT))
 
 FAKE_EMAIL = "bob.test@example.com"
 FAKE_NAME = "Bob Traveler"
@@ -368,7 +370,14 @@ def anonymize(src: Path, fake_name: str, fake_email: str) -> bytes:
         else:
             part.set_payload(new_payload, charset=charset)
 
-    return msg.as_bytes()
+    # Run the same second-pass scrub used by the private sample archive. This
+    # removes deep links and identifying HTML attributes, strips filename
+    # parameters and binaries, and handles identifiers the older local rules
+    # did not recognise. The seed is fixed so repeated runs produce the same
+    # output for the same source.
+    from backend.parser_samples.service import sanitize_eml
+
+    return sanitize_eml(msg.as_bytes(), "local-cli-v1")[0]
 
 
 def main() -> None:
@@ -402,11 +411,7 @@ def main() -> None:
 
     print(f"\n  Written to {out}")
     print()
-    print("  Please review the output manually before committing:")
-    print("      - Passenger name in unusual HTML locations")
-    print("      - Passport / ID numbers")
-    print("      - Loyalty programme numbers")
-    print("      - Credit card last 4 digits")
+    print("  Review the output before sharing; automatic scrubbing is best-effort.")
     print()
     print("  Next step:")
     print(f"      uv run python tools/parse_eml.py {out}")

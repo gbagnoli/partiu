@@ -14,6 +14,7 @@
   import OidcPanel from "../components/OidcPanel.svelte";
   import ProfilePanel from "../components/ProfilePanel.svelte";
   import AiSuggestionsSettings from "../components/AiSuggestionsSettings.svelte";
+  import ParserSamplesSettings from "../components/ParserSamplesSettings.svelte";
   import { currentUser } from "../lib/authStore";
   import { theme, setTheme } from "../lib/themeStore";
   import { accent, setAccent, ACCENTS, DEFAULT_ACCENT } from "../lib/accentStore";
@@ -971,6 +972,8 @@
         </button>
       </form>
     </div>
+
+    <ParserSamplesSettings />
 
     <!-- Ignored senders (email review) -->
     <div class="settings-section" data-testid="ignored-senders">

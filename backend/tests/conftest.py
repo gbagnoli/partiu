@@ -118,6 +118,7 @@ def api_app(test_db):
     from backend.flights import routes as flights_routes
     from backend.notifications import routes as notifications_routes
     from backend.packing import routes as packing_routes
+    from backend.parser_samples import routes as parser_samples_routes
     from backend.planner import routes as planner_routes
     from backend.presence import routes as presence_routes
     from backend.presence.middleware import RevisionMiddleware
@@ -167,6 +168,7 @@ def api_app(test_db):
     app.include_router(stats_routes.router)
     app.include_router(api_keys_routes.router)
     app.include_router(email_review_routes.router)
+    app.include_router(parser_samples_routes.router)
     app.include_router(received_emails_routes.router)
     app.include_router(presence_routes.router)
     app.include_router(profile_routes.router)

@@ -1081,6 +1081,16 @@ def _process_emails(
             except Exception as e:  # noqa: BLE001 - never let the review list stop the sync
                 logger.error("User %d: email review error: %s", user_id, e, exc_info=True)
             continue
+        # This archive is separate from the AI fallback and the review queue:
+        # only an opt-in traveller's unsupported, booking-shaped mail is kept.
+        # The service repeats the strict booking gate and applies the operator
+        # kill switch before writing any sanitised artifact.
+        try:
+            from ..parser_samples import capture_unsupported_booking
+
+            capture_unsupported_booking(email_msg, user_id)
+        except Exception as e:  # noqa: BLE001 - samples must never stop sync
+            logger.warning("User %d: parser sample capture failed: %s", user_id, e)
         try:
             offered = consider_for_review(email_msg, user_id)
             review_candidates += int(offered)

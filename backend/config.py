@@ -56,6 +56,13 @@ class Settings:
     # UTC day, so one account cannot run up the provider bill.
     AI_SUGGESTIONS_DAILY_LIMIT: int = int(os.getenv("AI_SUGGESTIONS_DAILY_LIMIT", "40"))
 
+    # Private, opt-in parser sample collection. The global switch is an
+    # operator kill switch; each traveller must also opt in in Settings.
+    PARSER_SAMPLES_ENABLED: bool = os.getenv("PARSER_SAMPLES_ENABLED", "false").lower() == "true"
+    PARSER_SAMPLES_RETENTION_DAYS: int = int(os.getenv("PARSER_SAMPLES_RETENTION_DAYS", "90"))
+    PARSER_SAMPLES_MAX_PER_USER: int = int(os.getenv("PARSER_SAMPLES_MAX_PER_USER", "500"))
+    PARSER_SAMPLES_MAX_STORAGE_MB: int = int(os.getenv("PARSER_SAMPLES_MAX_STORAGE_MB", "250"))
+
     OLLAMA_URL: str = os.getenv("OLLAMA_URL", "")
     OLLAMA_MODEL: str = os.getenv("OLLAMA_MODEL", "qwen3:4b-instruct")
     OLLAMA_TIMEOUT: int = int(os.getenv("OLLAMA_TIMEOUT", "180"))
