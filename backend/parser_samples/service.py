@@ -290,7 +290,8 @@ def _create(user_id: int, message: Message | bytes | str, source: str, expected:
                 sanitized = sanitized.replace(str(reference).encode(), b"SAMPLE-REFERENCE")
     digest = hashlib.sha256(sanitized).hexdigest()
     original_msg = email.message_from_bytes(raw, policy=email.policy.default)
-    source_id = str(original_msg.get("Message-ID") or raw_digest).strip().lower()
+    wrapper_message_id = getattr(message, "message_id", None)
+    source_id = str(wrapper_message_id or original_msg.get("Message-ID") or raw_digest).strip().lower()
     source_key = hashlib.sha256(source_id.encode()).hexdigest()
     now = datetime.now(UTC)
     safe_expected = _sanitize_expected(expected) if expected is not None else None
@@ -395,6 +396,8 @@ def _sanitize_expected(expected: dict | None) -> dict | None:
 
 def attach_expected(user_id: int, message_id: str, reservations: list[dict]) -> bool:
     """Attach reviewed expected output to a captured sample via source hash lookup."""
+    if not _enabled(user_id):
+        return False
     _prune(user_id)
     digest = hashlib.sha256(message_id.strip().lower().encode()).hexdigest()
     with db_conn() as conn:
