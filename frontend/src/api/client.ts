@@ -933,6 +933,13 @@ export const integrationsApi = {
   list: () => get<IntegrationStatus[]>('/api/settings/admin/integrations'),
 };
 
+export const emailAiSettingsApi = {
+  get: () => get<{ configured: boolean; consent: boolean; mode: string }>('/api/settings/email-ai'),
+  update: (consent: boolean) => put<{ configured: boolean; consent: boolean; mode: string }>(
+    '/api/settings/email-ai', { consent },
+  ),
+};
+
 export const versionApi = {
   get: () => get<VersionInfo>('/api/version'),
 };

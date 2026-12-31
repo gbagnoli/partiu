@@ -166,8 +166,8 @@ Open `https://your-domain` and complete the first-run setup to create your admin
 | `ROUTING_URL` | | Optional, off by default. A self-hosted [Valhalla](https://github.com/valhalla/valhalla) router: the Today screen's day map then follows the streets between the day's places, with walking or driving times, instead of straight lines |
 | `KITINERARY_EXTRACTOR` | | Path to KDE Itinerary's `kitinerary-extractor`, which reads booking emails from airlines Partiu has no rule for. The Docker image ships it (x86_64) and this points at it by default; set it empty only to switch it off |
 | `AI_SUGGESTIONS_PROVIDER` | | AI place suggestions in the planner: `anthropic`, `openai`, `ollama` or `openai-compatible`, with `AI_SUGGESTIONS_API_KEY`, `AI_SUGGESTIONS_MODEL` and `AI_SUGGESTIONS_BASE_URL` as the provider needs (see `.env.example`). Unset, the "Suggest ideas" buttons do not appear |
-| `AI_EMAIL_PROVIDER` | | Set to `openai` to reuse the planner’s OpenAI model and key for flight parsing. Eligible mail (including extracted PDF and calendar text) goes to OpenAI. Leave unset to keep parsing local. |
 | `OLLAMA_URL` | | Ollama endpoint for the LLM parsing fallback (e.g. `http://ollama:11434`). Used only when `AI_EMAIL_PROVIDER` is unset |
+| `AI_EMAIL_PROVIDER` | | Optional provider for the Email Review “Fill with AI” button (`openai`, `ollama` or `openai-compatible`); configure `AI_EMAIL_MODEL`, `AI_EMAIL_API_KEY` and `AI_EMAIL_BASE_URL` as needed. This is separate from planner suggestions and never imports model output automatically |
 | `OLLAMA_MODEL` | | Model for the fallback (default: `qwen3:4b-instruct`) |
 | `OLLAMA_NUM_CTX` | | Context window sent with every request, in tokens (default: `8192`). Ollama's own default of 4096 is too small for long itineraries, and Ollama refuses rather than truncates |
 | `SECURE_COOKIES` | | Set to `false` when testing over plain HTTP on a local network. Leave `true` in production |

@@ -25,6 +25,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass
+from typing import Any, Literal, overload
 
 import httpx
 
@@ -109,7 +110,30 @@ def complete_json(
     return _openai_compatible(config, system, user, schema, max_tokens)
 
 
-def _anthropic(config: AiConfig, system: str, user: str, schema: dict, max_tokens: int) -> dict:
+def complete_json_with_usage(
+    config: AiConfig, *, system: str, user: str, schema: dict, max_tokens: int = 4000
+) -> tuple[dict, dict[str, int]]:
+    """Ask once and return the parsed answer plus provider-reported token usage."""
+    if config.provider == "anthropic":
+        result = _anthropic(config, system, user, schema, max_tokens, True)
+    else:
+        result = _openai_compatible(config, system, user, schema, max_tokens, True)
+    assert isinstance(result, tuple)
+    return result
+
+
+@overload
+def _anthropic(config: AiConfig, system: str, user: str, schema: dict, max_tokens: int,
+               with_usage: Literal[False] = False) -> dict: ...
+
+
+@overload
+def _anthropic(config: AiConfig, system: str, user: str, schema: dict, max_tokens: int,
+               with_usage: Literal[True]) -> tuple[dict, dict[str, int]]: ...
+
+
+def _anthropic(config: AiConfig, system: str, user: str, schema: dict, max_tokens: int,
+               with_usage: bool = False) -> dict | tuple[dict, dict[str, int]]:
     import anthropic
 
     client = anthropic.Anthropic(
@@ -143,7 +167,11 @@ def _anthropic(config: AiConfig, system: str, user: str, schema: dict, max_token
     if response.stop_reason == "max_tokens":
         raise AiBadAnswerError("The answer was cut off")
     text = next((b.text for b in response.content if b.type == "text"), "")
-    return _parse_object(text)
+    parsed = _parse_object(text)
+    if with_usage:
+        return parsed, {"input_tokens": response.usage.input_tokens,
+                        "output_tokens": response.usage.output_tokens}
+    return parsed
 
 
 def _openai_error_param(response: httpx.Response) -> str:
@@ -165,9 +193,20 @@ def _openai_error_param(response: httpx.Response) -> str:
     return "unknown"
 
 
+@overload
+def _openai_compatible(config: AiConfig, system: str, user: str, schema: dict, max_tokens: int,
+                       with_usage: Literal[False] = False) -> dict: ...
+
+
+@overload
+def _openai_compatible(config: AiConfig, system: str, user: str, schema: dict, max_tokens: int,
+                       with_usage: Literal[True]) -> tuple[dict, dict[str, int]]: ...
+
+
 def _openai_compatible(
-    config: AiConfig, system: str, user: str, schema: dict, max_tokens: int
-) -> dict:
+    config: AiConfig, system: str, user: str, schema: dict, max_tokens: int,
+    with_usage: bool = False,
+) -> dict | tuple[dict, dict[str, int]]:
     base = config.base_url.rstrip("/")
     # Ollama serves the OpenAI shape under /v1; let people paste the server
     # address they already know.
@@ -176,12 +215,8 @@ def _openai_compatible(
     headers = {"Content-Type": "application/json"}
     if config.api_key:
         headers["Authorization"] = f"Bearer {config.api_key}"
-    # OpenAI counts reasoning and visible output together. Other servers can
-    # still require the older wire name for the same caller-supplied budget.
-    limit_field = "max_completion_tokens" if config.provider == "openai" else "max_tokens"
-    body = {
+    body: dict[str, Any] = {
         "model": config.model,
-        limit_field: max_tokens,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
@@ -191,11 +226,12 @@ def _openai_compatible(
             "json_schema": {"name": "answer", "schema": schema, "strict": True},
         },
     }
+    body["max_completion_tokens" if config.provider == "openai" else "max_tokens"] = max_tokens
     try:
         response = httpx.post(
             f"{base}/chat/completions", json=body, headers=headers, timeout=config.timeout
         )
-        if response.status_code == 400:
+        if response.status_code == 400 and not with_usage:
             # Only a format rejection can be fixed by weakening the response
             # format. Some compatible servers give no parameter in a 400.
             if config.provider == "openai":
@@ -215,10 +251,13 @@ def _openai_compatible(
         raise AiUnreachableError("The AI provider refused the API key")
     if response.status_code == 404:
         raise AiNotConfiguredError("The AI provider does not know this model or address")
+    if response.status_code == 400:
+        raise AiNotConfiguredError("The AI provider rejected this structured request")
     if response.status_code >= 400:
         raise AiUnreachableError(f"The AI provider answered {response.status_code}")
     try:
-        choice = response.json()["choices"][0]
+        response_data = response.json()
+        choice = response_data["choices"][0]
         text = choice["message"]["content"] or ""
     except (ValueError, KeyError, IndexError, TypeError) as e:
         raise AiBadAnswerError("The AI provider's answer had an unexpected shape") from e
@@ -227,7 +266,12 @@ def _openai_compatible(
         raise AiBadAnswerError("The AI provider's answer was not text")
     if choice.get("finish_reason") == "length":
         raise AiBadAnswerError("The answer was cut off")
-    return _parse_object(text)
+    parsed = _parse_object(text)
+    if with_usage:
+        usage = response_data.get("usage") or {}
+        return parsed, {"input_tokens": int(usage.get("prompt_tokens", 0)),
+                        "output_tokens": int(usage.get("completion_tokens", 0))}
+    return parsed
 
 
 def _parse_object(text: str) -> dict:

@@ -55,7 +55,7 @@ class TestEmailReviewApi:
         r = auth_client.post(f"/api/email-review/{cid}/import", json={"legs": [leg]})
         assert r.status_code == 422
 
-    def test_draft_availability_uses_the_selected_email_parser(
+    def test_shared_credentials_without_explicit_reuse_do_not_enable_drafts(
         self, test_db, auth_client, monkeypatch
     ):
         monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
@@ -66,7 +66,7 @@ class TestEmailReviewApi:
 
         body = auth_client.get("/api/email-review").json()
 
-        assert body["ai_available"] is True
+        assert body["ai_available"] is False
         assert "private-value" not in str(body)
 
     def test_draft_without_an_llm_is_409(self, test_db, auth_client):

@@ -1,9 +1,9 @@
 """
 LLM-based flight extractor — optional fallback for unknown airlines.
 
-Uses Ollama when ``OLLAMA_URL`` is set and ``AI_EMAIL_PROVIDER`` is absent.
-When explicitly set to ``openai``, it uses the official OpenAI provider and
-the same credentials and model configured for planner suggestions.
+Calls a locally running Ollama instance and asks it to extract structured
+flight data from raw email text.  Completely disabled when OLLAMA_URL is
+not set in the environment.
 
 Usage (programmatic):
     from backend.integrations.llm.parser import llm_extract_flights, llm_available
@@ -19,10 +19,7 @@ import os
 import re
 import urllib.error
 import urllib.request
-from copy import deepcopy
 from typing import Any
-
-from ...integrations.ai.client import AiConfig
 
 # The airport check lives in parsers/airport_grounding (the KItinerary tier uses
 # it too); re-exported under the names the eval tool and tests import.
@@ -114,34 +111,23 @@ from ...utils import FLIGHT_NUMBER_RE as _FN_RE  # noqa: E402
 
 
 def llm_available() -> bool:
-    """Return whether the explicitly selected email parser is configured."""
-    if "AI_EMAIL_PROVIDER" in os.environ:
-        return email_openai_config() is not None
+    """Return whether the legacy automatic Ollama fallback is configured.
+
+    Explicit AI_EMAIL configuration belongs to the opt-in manual review flow;
+    it must never fall through to automatic parsing and bypass per-user consent.
+    """
+    if "AI_EMAIL_PROVIDER" in os.environ or os.getenv(
+        "AI_EMAIL_USE_SUGGESTIONS_CREDENTIALS", ""
+    ).lower() in {"1", "true", "yes"}:
+        return False
+    if "AI_EMAIL_MODE" in os.environ and os.getenv("AI_EMAIL_MODE", "").strip().lower() in {
+        "disabled",
+        "manual",
+    }:
+        return False
     from ...config import settings
 
     return bool(settings.OLLAMA_URL)
-
-
-def email_openai_config() -> AiConfig | None:
-    """Use the trip-suggestions OpenAI credentials only when email opts in."""
-    if "AI_EMAIL_PROVIDER" not in os.environ:
-        return None
-    provider = os.environ.get("AI_EMAIL_PROVIDER", "").strip().lower()
-    if provider != "openai":
-        logger.error("AI_EMAIL_PROVIDER must be openai when explicitly configured")
-        return None
-
-    from ...integrations.ai.client import config_from_env
-
-    config = config_from_env("AI_SUGGESTIONS")
-    if (
-        config is None
-        or config.provider != "openai"
-        or config.base_url.rstrip("/") != "https://api.openai.com/v1"
-    ):
-        logger.error("Email OpenAI parsing needs the configured official OpenAI suggestions provider")
-        return None
-    return config
 
 
 _FLIGHT_SCHEMA: dict[str, Any] = {
@@ -186,17 +172,6 @@ _FLIGHT_SCHEMA: dict[str, Any] = {
         },
     },
 }
-
-
-def _strict_flight_schema() -> dict[str, Any]:
-    """Return the same extraction schema in the stricter OpenAI shape."""
-    schema = deepcopy(_FLIGHT_SCHEMA)
-    schema["additionalProperties"] = False
-    schema["required"] = list(schema["properties"])
-    flight_schema = schema["properties"]["flights"]["items"]
-    flight_schema["additionalProperties"] = False
-    flight_schema["required"] = list(flight_schema["properties"])
-    return schema
 
 
 # A four-leg itinerary is about 530 tokens of JSON and the longest answer seen
@@ -499,7 +474,7 @@ def build_llm_body(email_msg) -> str:
 
 
 class LlmUnreachableError(Exception):
-    """The configured email model could not answer or rejected the request."""
+    """Ollama is configured but did not answer (down, unreachable, timed out)."""
 
 
 def _ask_model(
@@ -507,21 +482,16 @@ def _ask_model(
 ) -> tuple[list[dict], str]:
     """Ask the configured model about the email.
 
-    Returns the flight objects it answered with (booking reference
+    Returns the raw flight objects it answered with (booking reference
     backfilled from the top level) and the mail text the answers must be
-    checked against. ``([], "")`` when no provider is configured or the answer
+    checked against. ``([], "")`` when Ollama is not configured or the answer
     is unusable. ``extra_context`` is appended to the prompt (the review
     page's hints); it is never part of the checked text, so nothing in it can
     ground an answer.
     """
-    email_provider_selected = "AI_EMAIL_PROVIDER" in os.environ
-    openai_config = email_openai_config() if email_provider_selected else None
-    if email_provider_selected and openai_config is None:
-        return [], ""
-
     from ...config import settings
 
-    if not email_provider_selected and not settings.OLLAMA_URL:
+    if not settings.OLLAMA_URL:
         return [], ""
 
     from datetime import UTC, datetime
@@ -544,50 +514,25 @@ def _ask_model(
     if extra_context:
         prompt = f"{prompt}\n\n{extra_context}"
 
-    if openai_config is not None:
-        from ...integrations.ai.client import (
-            AiBadAnswerError,
-            AiNotConfiguredError,
-            AiUnreachableError,
-            complete_json,
-        )
+    raw = _call_ollama(
+        prompt,
+        settings.OLLAMA_MODEL,
+        settings.OLLAMA_URL,
+        timeout=settings.OLLAMA_TIMEOUT,
+    )
+    if raw is None and raise_unreachable:
+        # The sync shrugs this off (no LLM legs this time); someone pressing a
+        # button needs to hear that the model is not there, not that the email
+        # holds no flight.
+        raise LlmUnreachableError(settings.OLLAMA_URL)
+    if not raw:
+        return [], mail_text
 
-        try:
-            data = complete_json(
-                openai_config,
-                system=_PROMPT_SYSTEM,
-                user=prompt,
-                schema=_strict_flight_schema(),
-                max_tokens=_MAX_ANSWER_TOKENS,
-            )
-        except (AiUnreachableError, AiNotConfiguredError) as error:
-            if raise_unreachable:
-                raise LlmUnreachableError("OpenAI email parser") from error
-            logger.warning("OpenAI email parser request failed")
-            return [], mail_text
-        except AiBadAnswerError:
-            logger.warning("OpenAI email parser returned no usable answer")
-            return [], mail_text
-    else:
-        raw = _call_ollama(
-            prompt,
-            settings.OLLAMA_MODEL,
-            settings.OLLAMA_URL,
-            timeout=settings.OLLAMA_TIMEOUT,
-        )
-        if raw is None and raise_unreachable:
-            # The sync shrugs this off (no LLM legs this time); someone pressing a
-            # button needs to hear that the model is not there, not that the email
-            # holds no flight.
-            raise LlmUnreachableError("Ollama email parser")
-        if not raw:
-            return [], mail_text
-
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError:
-            logger.debug("LLM returned non-JSON")
-            return [], mail_text
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        logger.debug("LLM returned non-JSON: %s", raw[:200])
+        return [], mail_text
 
     if not data.get("has_flight"):
         return [], mail_text
@@ -607,11 +552,11 @@ def llm_extract_flights(
     email_msg, timeout: int = 60, raise_unreachable: bool = False
 ) -> list[dict]:
     """
-    Ask the configured email fallback provider to extract flights from an email.
+    Ask the configured Ollama model to extract flights from an email.
 
     Returns a list of normalised flight dicts (same schema as rule-based
     parsers), or an empty list if:
-      - No email fallback provider is configured
+      - Ollama is not configured
       - The model says there are no flights
       - The output fails validation
 
@@ -626,7 +571,7 @@ def llm_extract_flights(
     for f in raw_flights:
         reason = _rejection(f, mail_text)
         if reason:
-            logger.debug("LLM flight dropped (%s)", reason)
+            logger.debug("LLM flight dropped (%s): %s", reason, f)
             continue
         results.append(fix_reversed_route(_normalise_flight(f, "", "")))
     return results

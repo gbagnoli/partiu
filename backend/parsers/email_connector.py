@@ -346,7 +346,7 @@ def fetch_emails_imap(
         status, data = conn.search(None, criteria_str)  # noqa: S608
         if status != "OK":
             err = f"IMAP search failed with status: {status}"
-            logger.error(err)
+            logger.warning(err)
             event("imap.discover", "error", reason="search_failed")
             return ImapFetchResult(success=False, emails=[], error=err)
 
@@ -364,7 +364,9 @@ def fetch_emails_imap(
                 pass
     except Exception as e:
         err = f"IMAP connection error: {e}"
-        logger.error(err)
+        # A warning: one failed fetch is often the mail server dropping the
+        # connection; the sync pipeline decides when failures are an error.
+        logger.warning(err)
         event("imap.discover", "error", reason="connection_error", error_type=type(e).__name__)
         return ImapFetchResult(success=False, emails=[], error=err)
 
@@ -452,7 +454,7 @@ def fetch_emails_imap(
             conn.logout()
         except Exception as e:
             err = f"IMAP connection error: {e}"
-            logger.error(err)
+            logger.warning(err)
             event("imap.fetch", "error", reason="connection_error", error_type=type(e).__name__)
             return ImapFetchResult(success=False, emails=[], error=err)
 

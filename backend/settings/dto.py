@@ -82,3 +82,13 @@ class IntegrationStatusDTO(BaseModel):
     configured: bool
     state: str
     env_var: str | None
+
+
+class EmailAiPreferenceDTO(BaseModel):
+    configured: bool
+    consent: bool
+    mode: str
+
+
+class EmailAiPreferenceUpdateDTO(BaseModel):
+    consent: bool

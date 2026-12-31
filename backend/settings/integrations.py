@@ -41,7 +41,6 @@ class IntegrationStatus:
     key: str
     configured: bool
     # "set" | "unset" | "public_instance" | "self_hosted" | "disabled"
-    # "ollama" and "openai" identify the selected email parser.
     state: str
     # The environment variable that configures it, or None when it is set up
     # through the UI instead.
@@ -89,25 +88,14 @@ def _ai_suggestions_status() -> IntegrationStatus:
     )
 
 
-def _email_parser_status() -> IntegrationStatus:
-    """Report the one selected fallback for booking-email extraction.
+def _ai_email_status() -> IntegrationStatus:
+    """Email parsing uses a separate provider block, with legacy Ollama fallback."""
+    from ..integrations.llm.provider import email_ai_mode, email_provider_config
 
-    ``AI_EMAIL_PROVIDER=openai`` is an explicit opt-in to hosted parsing and
-    reuses the already configured OpenAI suggestions credentials. Otherwise an
-    available Ollama endpoint remains the local parser. The status exposes the
-    selected provider and the operator switch, never credentials.
-    """
-    import os
-
-    from ..integrations.llm.parser import email_openai_config, llm_available
-
-    if email_openai_config() is not None:
-        return IntegrationStatus("ollama", True, "openai", "AI_EMAIL_PROVIDER")
-    if "AI_EMAIL_PROVIDER" in os.environ:
-        return IntegrationStatus("ollama", False, "unset", "AI_EMAIL_PROVIDER")
-    if llm_available():
-        return IntegrationStatus("ollama", True, "ollama", "OLLAMA_URL")
-    return IntegrationStatus("ollama", False, "unset", "OLLAMA_URL")
+    mode = email_ai_mode()
+    configured = email_provider_config() is not None
+    state = "disabled" if mode == "disabled" else ("set" if configured else "unset")
+    return IntegrationStatus("ai_email", configured, state, "AI_EMAIL_PROVIDER")
 
 
 def integration_statuses() -> list[IntegrationStatus]:
@@ -140,7 +128,13 @@ def integration_statuses() -> list[IntegrationStatus]:
         ),
         _kitinerary_status(),
         _ai_suggestions_status(),
-        _email_parser_status(),
+        _ai_email_status(),
+        IntegrationStatus(
+            "ollama",
+            bool(settings.OLLAMA_URL),
+            "set" if settings.OLLAMA_URL else "unset",
+            "OLLAMA_URL",
+        ),
         # Generated from the Settings page rather than hand-set in .env, so no
         # env var is offered — telling an admin to edit VAPID_PRIVATE_KEY by
         # hand would be worse advice than the button that already exists.

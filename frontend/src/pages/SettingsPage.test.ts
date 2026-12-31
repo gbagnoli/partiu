@@ -10,6 +10,7 @@ const {
   mockAirportCount, mockReloadAirports,
   mockAuthChangePassword,
   mockGuestsList, mockGuestsCreate, mockGuestsUpdate, mockGuestsDelete,
+  mockEmailAiGet, mockEmailAiUpdate,
   MockApiError,
 } = vi.hoisted(() => ({
   mockSettingsGet: vi.fn(),
@@ -26,6 +27,8 @@ const {
   mockGuestsCreate: vi.fn(),
   mockGuestsUpdate: vi.fn(),
   mockGuestsDelete: vi.fn(),
+  mockEmailAiGet: vi.fn(),
+  mockEmailAiUpdate: vi.fn(),
   MockApiError: class ApiError extends Error {
     code?: string;
     params?: Record<string, unknown>;
@@ -75,6 +78,7 @@ vi.mock('../api/client', () => ({
       { key: 'push', configured: true, state: 'set', env_var: null },
     ]),
   },
+  emailAiSettingsApi: { get: mockEmailAiGet, update: mockEmailAiUpdate },
   sharesApi: {
     listTrustedUsers: vi.fn().mockResolvedValue([]),
     addTrustedUser: vi.fn(),
@@ -153,6 +157,8 @@ describe('SettingsPage', () => {
     mockNotifGetPrefs.mockResolvedValue({ flight_reminder: true, checkin_reminder: true, trip_reminder: true, delay_alert: true });
     mockAirportCount.mockResolvedValue({ count: 5000 });
     mockGuestsList.mockResolvedValue([]);
+    mockEmailAiGet.mockResolvedValue({ configured: true, consent: false, mode: 'review' });
+    mockEmailAiUpdate.mockImplementation(async (consent: boolean) => ({ configured: true, consent, mode: 'review' }));
   });
 
   it('shows loading screen initially', () => {
@@ -171,6 +177,13 @@ describe('SettingsPage', () => {
     const { container } = render(SettingsPage);
     await waitFor(() => expect(container.querySelector('.loading-screen')).not.toBeInTheDocument());
     expect(container.querySelector<HTMLInputElement>('#gmail-address')?.value).toBe('test@gmail.com');
+  });
+
+  it('lets a user consent to sending booking email text for an AI draft', async () => {
+    const { getByLabelText } = render(SettingsPage);
+    const consent = await waitFor(() => getByLabelText('settings.email_ai_consent'));
+    await fireEvent.click(consent);
+    await waitFor(() => expect(mockEmailAiUpdate).toHaveBeenCalledWith(true));
   });
 
   it('renders airport count', async () => {
