@@ -29,6 +29,8 @@ import logging
 import re
 from collections.abc import Iterable
 
+from ..email_diagnostics import event, step
+
 logger = logging.getLogger(__name__)
 
 COLLECTOR_SETTING = "mail_collector_user_id"
@@ -154,6 +156,7 @@ def route_emails(emails: Iterable, collector_id: int) -> dict[int, list]:
     domain = routing_domain(collector_id)
     if domain is None:
         routed[collector_id] = emails
+        event("routing", "skipped", reason="not_configured", count=len(emails))
         return routed
 
     users = _users_on_domain(domain)
@@ -166,6 +169,7 @@ def route_emails(emails: Iterable, collector_id: int) -> dict[int, list]:
             on_domain = _delivery_address(msg, domain, collector_id, users)
             if on_domain is None:
                 logger.info("Mail routing: several delivery addresses on the domain, not imported")
+                step(msg, "routing", "rejected", reason="multiple_delivery_addresses")
                 continue
         if not on_domain:
             routed.setdefault(collector_id, []).append(msg)
@@ -198,6 +202,10 @@ def route_emails(emails: Iterable, collector_id: int) -> dict[int, list]:
             break
         if target is not None:
             routed.setdefault(target, []).append(msg)
+            step(msg, "routing", "matched", reason="address_match")
+        else:
+            step(msg, "routing", "rejected", reason="no_eligible_recipient")
+    event("routing", "complete", count=sum(len(batch) for batch in routed.values()))
     return routed
 
 

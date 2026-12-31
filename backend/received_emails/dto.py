@@ -3,6 +3,20 @@
 from pydantic import BaseModel, Field
 
 
+class ProcessingStepDTO(BaseModel):
+    stage: str = Field(max_length=60)
+    status: str = Field(max_length=60)
+    count: int | None = Field(default=None, ge=0)
+    reason: str | None = Field(default=None, max_length=100)
+    airline: str | None = Field(default=None, max_length=100)
+
+
+class ProcessingDetailsDTO(BaseModel):
+    parser_version: str = Field(max_length=60)
+    duration_ms: int = Field(ge=0)
+    steps: list[ProcessingStepDTO] = Field(max_length=100)
+
+
 class ReceivedEmailDTO(BaseModel):
     message_id: str
     subject: str | None
@@ -17,6 +31,7 @@ class ReceivedEmailDTO(BaseModel):
     trip_id: str | None
     trip_name: str | None
     seen: bool
+    processing_details: ProcessingDetailsDTO | None = None
 
 
 class ReceivedEmailListDTO(BaseModel):

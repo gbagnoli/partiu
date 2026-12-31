@@ -9,6 +9,15 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+
+def _positive_int_env(name: str, default: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+        return value if 0 < value <= 2**31 - 1 else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
 # Load .env from project root (parent of backend/)
 _ROOT = Path(__file__).parent.parent
 load_dotenv(_ROOT / ".env")
@@ -67,6 +76,14 @@ class Settings:
     SESSION_MAX_AGE_DAYS: int = int(os.getenv("SESSION_MAX_AGE_DAYS", "30"))
     # Audit log
     AUDIT_LOG_MAX_MB: int = int(os.getenv("AUDIT_LOG_MAX_MB", "10"))
+    # Optional local JSONL diagnostics for email sync. Keep the payload free of
+    # message contents and account identifiers; see email_diagnostics.py.
+    EMAIL_LOG_LEVEL: str = os.getenv("EMAIL_LOG_LEVEL", "INFO").upper()
+    EMAIL_LOG_MAX_BYTES: int = _positive_int_env("EMAIL_LOG_MAX_BYTES", 10485760)
+    EMAIL_LOG_BACKUP_COUNT: int = _positive_int_env("EMAIL_LOG_BACKUP_COUNT", 5)
+    EMAIL_LOG_INCLUDE_SUBJECT: bool = (
+        os.getenv("EMAIL_LOG_INCLUDE_SUBJECT", "false").lower() == "true"
+    )
     # Web Push: override VAPID keys via env vars (optional — auto-generated on first run otherwise)
     VAPID_PRIVATE_KEY: str = os.getenv("VAPID_PRIVATE_KEY", "")
     VAPID_PUBLIC_KEY: str = os.getenv("VAPID_PUBLIC_KEY", "")

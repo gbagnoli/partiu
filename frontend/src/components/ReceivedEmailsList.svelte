@@ -4,6 +4,12 @@
   import { receivedEmailsApi, type ReceivedEmail } from '../api/client';
   import { t, locale } from '../lib/i18n';
   import { explain } from '../lib/receivedEmails';
+  import {
+    processingReasonKey,
+    processingStageKey,
+    processingStatusKey,
+    safeProcessingDetails,
+  } from '../lib/processingDetails';
 
   interface Props {
     items: ReceivedEmail[];
@@ -45,6 +51,7 @@
 <ul class="received-list" data-testid="received-list">
   {#each items as item (item.message_id)}
     {@const e = explain(item)}
+    {@const processing = safeProcessingDetails(item.processing_details)}
     <li class="received-item tone-{e.tone}" data-testid="received-item">
       <span class="received-dot" aria-hidden="true"></span>
       <div class="received-body">
@@ -55,6 +62,38 @@
           <a class="received-action" href={e.href}
             >{$t(e.actionKey, { values: { trip: item.trip_name ?? '' } })} →</a
           >
+        {/if}
+        {#if processing}
+          <details class="processing-details" data-testid="processing-details">
+            <summary>{$t('received.processing_summary')}</summary>
+            <div class="processing-content">
+              <p class="processing-meta">
+                {$t('received.processing_meta', {
+                  values: { version: processing.parserVersion || $t('received.processing_unknown'), duration: processing.durationMs },
+                })}
+              </p>
+              {#if processing.steps.length}
+                <ol>
+                  {#each processing.steps as step, index (index)}
+                    {@const reasonKey = processingReasonKey(step.reason)}
+                    <li>
+                      <span class="processing-stage">{$t(processingStageKey(step.stage))}</span>
+                      {#if !(step.status === 'skipped' && step.reason === 'no_match')}
+                        <span class="processing-status">{$t(processingStatusKey(step.status))}</span>
+                      {/if}
+                      {#if step.airline}<span class="processing-airline">{step.airline}</span>{/if}
+                      {#if typeof step.count === 'number' && Number.isFinite(step.count) && step.count > 0}
+                        <span class="processing-count">{$t('received.processing_count', { values: { count: Math.round(step.count) } })}</span>
+                      {/if}
+                      {#if reasonKey}<span class="processing-reason">{$t(reasonKey)}</span>{/if}
+                    </li>
+                  {/each}
+                </ol>
+              {:else}
+                <p>{$t('received.processing_empty')}</p>
+              {/if}
+            </div>
+          </details>
         {/if}
       </div>
       <button
@@ -145,4 +184,21 @@
     color: var(--text-primary);
     text-decoration: underline;
   }
+  .processing-details {
+    margin-top: 8px;
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+  }
+  .processing-details summary {
+    width: fit-content;
+    cursor: pointer;
+    color: var(--text-primary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .processing-content { padding: 4px 0 0 2px; }
+  .processing-meta { margin: 0 0 4px; }
+  .processing-content ol { margin: 0; padding-left: 1.25rem; }
+  .processing-content li { padding: 2px 0; }
+  .processing-status, .processing-airline, .processing-count, .processing-reason { margin-left: 6px; }
 </style>

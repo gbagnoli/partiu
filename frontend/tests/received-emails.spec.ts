@@ -32,6 +32,15 @@ const LIST = {
       trip_id: null,
       trip_name: null,
       seen: false,
+      processing_details: {
+        parser_version: '2026.12',
+        duration_ms: 142,
+        steps: [
+          { stage: 'parse.airline', status: 'matched', count: 1 },
+          { stage: 'parse.lodging', status: 'skipped', count: 0, reason: 'no_match' },
+          { stage: 'validation', status: 'skipped', reason: 'invalid_leg' },
+        ],
+      },
     },
   ],
 };
@@ -57,6 +66,15 @@ test('a guest with no trip is welcomed and told why a mail became nothing', asyn
   // The same list on its own page, reached from Settings.
   await page.goto('/#/received-emails');
   await expect(page.getByTestId('received-item')).toContainText('purchase confirmation');
+  const disclosure = page.getByTestId('received-item').getByTestId('processing-details');
+  await expect(disclosure.locator('summary')).toHaveText('Processing details');
+  await disclosure.locator('summary').click();
+  await expect(disclosure).toContainText('Parser 2026.12 · 142 ms');
+  await expect(disclosure).toContainText('Airline parser');
+  await expect(disclosure).toContainText('Stay parser');
+  await expect(disclosure).not.toContainText('(0)');
+  await expect(disclosure).toContainText('No match');
+  await expect(disclosure).toContainText('Flight details were incomplete');
 
   // Read it: remove it from the list.
   let dismissed: unknown = undefined;

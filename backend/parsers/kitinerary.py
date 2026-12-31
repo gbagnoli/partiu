@@ -48,11 +48,14 @@ import logging
 import os
 import re
 import subprocess
+import time
 from datetime import datetime
 from email.message import EmailMessage as MimeMessage
 from email.utils import format_datetime
+from typing import Any
 
 from ..config import settings
+from ..email_diagnostics import step
 from .airport_grounding import airport_stated_in_text
 from .schema_org import flights_from_items
 
@@ -121,8 +124,10 @@ def run_extractor(email_msg) -> list[dict]:
     """Raw JSON-LD objects for the email, or [] when the tier is off or fails."""
     path = extractor_path()
     if path is None:
+        step(email_msg, "parse.kitinerary", "skipped", reason="extractor_unavailable")
         return []
     args = [path]
+    started = time.perf_counter()
     date = getattr(email_msg, "date", None)
     if date is not None:
         # The year of a year-less date ("12NOV") is resolved against this.
@@ -138,23 +143,90 @@ def run_extractor(email_msg) -> list[dict]:
             env={**os.environ, "LANG": "C.UTF-8"},
         )
     except subprocess.TimeoutExpired:
-        logger.warning("kitinerary: timed out on %r", getattr(email_msg, "subject", "")[:60])
+        logger.warning("kitinerary: extractor timed out")
+        step(
+            email_msg,
+            "parse.kitinerary",
+            "error",
+            reason="timeout",
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
         return []
     except OSError as e:
-        logger.warning("kitinerary: could not run %s: %s", path, e)
+        logger.warning("kitinerary: could not run extractor (%s)", type(e).__name__)
+        step(
+            email_msg,
+            "parse.kitinerary",
+            "error",
+            reason="launch_error",
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error_type=type(e).__name__,
+        )
         return []
+    js_issue = _javascript_diagnostic(result.stderr)
     if result.returncode != 0:
-        logger.warning(
-            "kitinerary: exit %d on %r", result.returncode, getattr(email_msg, "subject", "")[:60]
+        # stderr/stdout can contain the complete email. Only report a sanitized
+        # script location and error class; never include subprocess output.
+        logger.warning("kitinerary: extractor exited with status %d", result.returncode)
+        fields: dict[str, Any] = {
+            "error_type": js_issue[2] if js_issue else "ExtractorError",
+            "exit_code": result.returncode,
+        }
+        if js_issue:
+            fields.update({"script": js_issue[0], "line": js_issue[1]})
+        step(
+            email_msg,
+            "parse.kitinerary",
+            "error",
+            reason="extractor_exit",
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            **fields,
         )
         return []
     try:
         data = json.loads(result.stdout or b"[]")
     except ValueError:
         logger.warning("kitinerary: unparseable output")
+        step(
+            email_msg,
+            "parse.kitinerary",
+            "error",
+            reason="invalid_json",
+            duration_ms=int((time.perf_counter() - started) * 1000),
+        )
         return []
     items = data if isinstance(data, list) else [data]
-    return [_flatten_times(item) for item in items if isinstance(item, dict)]
+    flattened = [_flatten_times(item) for item in items if isinstance(item, dict)]
+    fields: dict[str, Any] = {"error_type": js_issue[2]} if js_issue else {}
+    if js_issue:
+        fields.update({"script": js_issue[0], "line": js_issue[1]})
+    step(
+        email_msg,
+        "parse.kitinerary",
+        "error" if js_issue else "matched" if flattened else "skipped",
+        count=len(flattened),
+        reason="javascript_error" if js_issue else None if flattened else "no_items",
+        duration_ms=int((time.perf_counter() - started) * 1000),
+        **fields,
+    )
+    return flattened
+
+
+def _javascript_diagnostic(stderr: bytes) -> tuple[str, int, str] | None:
+    """Extract only the safe shape emitted by KItinerary's JS error marker."""
+    if not stderr:
+        return None
+    if isinstance(stderr, str):
+        stderr = stderr.encode("utf-8", errors="replace")
+    marker = re.compile(
+        r"org\.kde\.kitinerary:\s+JS ERROR:\s+\[qrc:/org\.kde\.pim/kitinerary/extractors/"
+        r"([A-Za-z0-9_.-]+\.js)\]:(\d+):\s+([A-Za-z][A-Za-z0-9]*(?:Error|Exception)):",
+    )
+    for raw_line in stderr.decode("utf-8", errors="replace").splitlines():
+        match = marker.search(raw_line)
+        if match:
+            return match.group(1), int(match.group(2)), match.group(3)
+    return None
 
 
 def kitinerary_items(email_msg) -> list[dict]:

@@ -26,6 +26,35 @@ class TestReceivedEmailsApi:
         assert r.status_code == 204
         assert auth_client.get("/api/received-emails/count").json() == {"count": 0}
 
+    def test_processing_details_are_typed_and_scoped_to_owner(self, test_db, auth_client):
+        uid = _me(auth_client)
+        received_email_service.record(
+            mail("<diagnostic@t>"),
+            uid,
+            Outcome(
+                processing_details={
+                    "parser_version": "v9",
+                    "duration_ms": 142,
+                    "steps": [{"stage": "parse.airline", "status": "matched", "count": 1}],
+                }
+            ),
+        )
+        body = auth_client.get("/api/received-emails").json()
+        assert body["items"][0]["processing_details"] == {
+            "parser_version": "v9",
+            "duration_ms": 142,
+            "steps": [
+                {
+                    "stage": "parse.airline",
+                    "status": "matched",
+                    "count": 1,
+                    "reason": None,
+                    "airline": None,
+                }
+            ],
+        }
+        assert received_email_service.list_recent(uid + 9999) == []
+
     def test_needs_login(self, test_db, api_app):
         from fastapi.testclient import TestClient
 
