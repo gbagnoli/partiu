@@ -42,6 +42,66 @@ class TestRecord:
         assert item["outcome"] == "nothing" and item["reason"] == "airline_no_itinerary"
         assert item["seen"] is False
 
+    def test_processing_details_persist_and_old_rows_are_null(self, test_db):
+        uid = make_user()
+        received_email_service.record(mail(), uid, Outcome())
+        detail = {
+            "parser_version": "v9",
+            "duration_ms": 142,
+            "steps": [{"stage": "parse.airline", "status": "matched", "count": 1, "airline": "LATAM"}],
+        }
+        received_email_service.record(mail("<new@test>"), uid, Outcome(processing_details=detail))
+        items = {item["message_id"]: item for item in received_email_service.list_recent(uid)}
+        assert items["<m1@test>"]["processing_details"] is None
+        assert items["<new@test>"]["processing_details"] == {
+            **detail,
+            "steps": [{**detail["steps"][0], "reason": None}],
+        }
+
+    def test_imported_reread_preserves_original_processing_details(self, test_db):
+        uid = make_user()
+        initial = {"parser_version": "v9", "duration_ms": 20, "steps": []}
+        received_email_service.record(mail(), uid, Outcome(flights=["LA1 FLN→GRU"], processing_details=initial))
+        received_email_service.record(
+            mail(), uid, Outcome(processing_details={"parser_version": "v10", "duration_ms": 1, "steps": []})
+        )
+        [item] = received_email_service.list_recent(uid)
+        assert item["processing_details"] == initial
+
+    def test_0053_adds_nullable_details_to_existing_rows(self, test_db):
+        import backend.database as db
+        from alembic import command
+
+        cfg = db._get_alembic_config()
+        uid = make_user()
+        command.downgrade(cfg, "0052")
+        from backend.utils import now_iso
+
+        timestamp = now_iso()
+        with db.db_write() as conn:
+            conn.execute(
+                "INSERT INTO received_emails (user_id, message_id, received_at, updated_at, outcome)"
+                " VALUES (?, '<old@t>', ?, ?, 'nothing')",
+                (uid, timestamp, timestamp),
+            )
+        command.upgrade(cfg, "head")
+        [item] = received_email_service.list_recent(uid)
+        assert item["message_id"] == "<old@t>"
+        assert item["processing_details"] is None
+
+    def test_malformed_processing_details_are_ignored(self, test_db):
+        from backend.database import db_write
+
+        uid = make_user()
+        received_email_service.record(mail(), uid, Outcome())
+        with db_write() as conn:
+            conn.execute(
+                "UPDATE received_emails SET processing_details = ? WHERE user_id = ?",
+                ("not json", uid),
+            )
+        [item] = received_email_service.list_recent(uid)
+        assert item["processing_details"] is None
+
     def test_already_processed_is_not_recorded(self, test_db):
         uid = make_user()
         received_email_service.record(mail(), uid, Outcome(already=True))

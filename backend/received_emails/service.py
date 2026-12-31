@@ -19,6 +19,7 @@ import logging
 from dataclasses import dataclass, field
 
 from ..utils import dt_to_iso
+from .dto import ProcessingDetailsDTO
 from .repository import ReceivedEmailRepository
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ class Outcome:
     review: bool = False
     error: bool = False
     already: bool = False  # skipped: an earlier sync imported it
+    processing_details: dict | None = None
 
     @property
     def produced(self) -> bool:
@@ -91,6 +93,7 @@ class ReceivedEmailService:
                 reason=reason,
                 detail=(detail or "")[:500] or None,
                 trip_id=_trip_of(outcome.new_flight_ids),
+                processing_details=_encode_processing_details(outcome.processing_details),
             )
         except Exception as e:  # noqa: BLE001
             logger.error("User %d: could not record received email: %s", user_id, e)
@@ -99,6 +102,7 @@ class ReceivedEmailService:
         items = self._repository.list_recent(user_id, _LIST_LIMIT)
         for item in items:
             item["seen"] = bool(item["seen"])
+            item["processing_details"] = _decode_processing_details(item.get("processing_details"))
         return items
 
     def count_unseen_problems(self, user_id: int) -> int:
@@ -145,3 +149,23 @@ def _trip_of(flight_ids: list[str]) -> str | None:
 
 
 received_email_service = ReceivedEmailService()
+
+
+def _encode_processing_details(value: dict | None) -> str | None:
+    if value is None:
+        return None
+    try:
+        validated = ProcessingDetailsDTO.model_validate(value)
+        return validated.model_dump_json()
+    except Exception:  # noqa: BLE001 - malformed diagnostics must not stop sync
+        return None
+
+
+def _decode_processing_details(value: str | None) -> dict | None:
+    if not value:
+        return None
+    try:
+        validated = ProcessingDetailsDTO.model_validate_json(value)
+        return validated.model_dump()
+    except Exception:  # noqa: BLE001 - tolerate old/corrupt rows
+        return None

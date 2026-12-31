@@ -29,6 +29,7 @@ class ReceivedEmailRepository:
         reason: str | None,
         detail: str | None,
         trip_id: str | None,
+        processing_details: str | None,
     ) -> None:
         """Insert the mail, or update its outcome when it was read again (a
         mailbox sync re-reads a day of mail). A mail already recorded as
@@ -45,8 +46,8 @@ class ReceivedEmailRepository:
             conn.execute(
                 f"""INSERT INTO received_emails
                        (user_id, message_id, subject, sender, email_date, received_at,
-                        updated_at, outcome, reason, detail, trip_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        updated_at, outcome, reason, detail, trip_id, processing_details)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT (user_id, message_id) DO UPDATE SET
                        updated_at = excluded.updated_at,
                        seen = CASE WHEN {keep} OR received_emails.outcome = excluded.outcome
@@ -57,7 +58,9 @@ class ReceivedEmailRepository:
                                      ELSE excluded.reason END,
                        detail = CASE WHEN {keep} THEN received_emails.detail
                                      ELSE excluded.detail END,
-                       trip_id = COALESCE(excluded.trip_id, received_emails.trip_id)""",
+                       trip_id = COALESCE(excluded.trip_id, received_emails.trip_id),
+                       processing_details = CASE WHEN {keep} THEN received_emails.processing_details
+                                                 ELSE excluded.processing_details END""",
                 (
                     user_id,
                     message_id,
@@ -70,6 +73,7 @@ class ReceivedEmailRepository:
                     reason,
                     detail,
                     trip_id,
+                    processing_details,
                 ),
             )
             conn.execute("DELETE FROM received_emails WHERE received_at < ?", (_cutoff(),))
@@ -78,7 +82,7 @@ class ReceivedEmailRepository:
         with db_conn() as conn:
             rows = conn.execute(
                 """SELECT r.message_id, r.subject, r.sender, r.email_date, r.received_at,
-                          r.outcome, r.reason, r.detail, r.seen,
+                          r.outcome, r.reason, r.detail, r.seen, r.processing_details,
                           CASE WHEN t.id IS NULL THEN NULL ELSE r.trip_id END AS trip_id,
                           t.name AS trip_name
                    FROM received_emails r
