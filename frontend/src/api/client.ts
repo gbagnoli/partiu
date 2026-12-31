@@ -980,3 +980,29 @@ export const calendarSubscriptionsApi = {
   regenerate: (id: number) => post<CreatedCalendarSubscription>(`/api/calendar-subscriptions/${id}/regenerate`),
   revoke: (id: number) => del<null>(`/api/calendar-subscriptions/${id}`),
 };
+
+export interface ParserSample {
+  id: string;
+  source: string;
+  status: string;
+  metadata: Record<string, unknown>;
+  expected: { schema_version: number; reservations: Record<string, unknown>[] } | null;
+  created_at: string;
+  expires_at: string;
+  preview?: string;
+}
+
+export const parserSamplesApi = {
+  list: (status?: string) => get<{ enabled: boolean; available: boolean; items: ParserSample[] }>(`/api/parser-samples${status ? `?status=${encodeURIComponent(status)}` : ""}`),
+  preference: (enabled: boolean) => put<{ enabled: boolean; available: boolean }>("/api/parser-samples/preference", { enabled }),
+  get: (id: string) => get<ParserSample>(`/api/parser-samples/${encodeURIComponent(id)}`),
+  update: (id: string, expected: object, redactions: string[], date_shift_days = 0) => put<{ ok: boolean }>(`/api/parser-samples/${encodeURIComponent(id)}`, { expected, redactions, date_shift_days }),
+  submit: (eml: string) => post<{ id: string }>("/api/parser-samples", { eml }),
+  exportUrl: (id: string) => `/api/parser-samples/${encodeURIComponent(id)}/export`,
+  export: async (id: string) => {
+    const response = await fetch(`/api/parser-samples/${encodeURIComponent(id)}/export`, { credentials: 'same-origin' });
+    if (!response.ok) throw new Error(`Request failed (${response.status})`);
+    return response.blob();
+  },
+  delete: (id: string) => del<null>(`/api/parser-samples/${encodeURIComponent(id)}`),
+};

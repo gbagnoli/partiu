@@ -197,7 +197,7 @@ class EmailReviewService:
         from ..sync.grouping import auto_group_flights
         from ..utils.dates import validate_flight_number
 
-        self._get(user_id, candidate_id)
+        candidate = self._get(user_id, candidate_id)
         if not legs:
             raise ValueError("Add at least one flight")
         # Every leg is checked before any is created, so a typo in the second
@@ -272,6 +272,30 @@ class EmailReviewService:
                 self._repository.release(user_id, candidate_id)
             raise
         self._repository.close(user_id, candidate_id, "imported")
+        # If this unsupported confirmation was captured in the opt-in parser
+        # archive, attach the user's reviewed output. The archive stores only
+        # the sanitized MIME copy; the email review row itself has no raw mail.
+        try:
+            from ..parser_samples import attach_expected
+
+            attach_expected(
+                user_id,
+                candidate["message_id"],
+                [
+                    {
+                        "type": "flight",
+                        "flight_number": leg.get("flight_number"),
+                        "departure_airport": leg.get("departure_airport"),
+                        "arrival_airport": leg.get("arrival_airport"),
+                        "departure_time": leg.get("departure_datetime"),
+                        "arrival_time": leg.get("arrival_datetime"),
+                        "booking_reference": leg.get("booking_reference"),
+                    }
+                    for leg in legs
+                ],
+            )
+        except Exception:  # noqa: BLE001 - archive never changes import outcome
+            pass
         with db_conn() as conn:
             placeholders = ",".join("?" * len(flight_ids))
             rows = conn.execute(

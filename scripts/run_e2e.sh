@@ -53,6 +53,7 @@ export PHOTON_URL="" ROUTING_URL="" WEATHER_URL="" OLLAMA_URL="" OLLAMA_MODEL=""
 export AI_SUGGESTIONS_PROVIDER="" AI_SUGGESTIONS_API_KEY="" AI_SUGGESTIONS_BASE_URL="" AI_SUGGESTIONS_MODEL=""
 export AI_EMAIL_PROVIDER="" AI_EMAIL_API_KEY="" AI_EMAIL_BASE_URL="" AI_EMAIL_MODEL=""
 export AI_EMAIL_MODE="disabled" AI_EMAIL_USE_SUGGESTIONS_CREDENTIALS=""
+export PARSER_SAMPLES_ENABLED=true
 # KDE Itinerary's extractor is x86_64-only and ships in the Docker image, so the
 # suite runs against a stand-in that answers for one marked email only (see the
 # script, and tests/kitinerary-import.spec.ts).
