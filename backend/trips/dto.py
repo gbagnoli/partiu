@@ -6,7 +6,7 @@ Field set intentionally mirrors the original route's ``dict(row)`` shape exactly
 byte-for-byte rather than trimming it, since trimming is a separate decision.
 """
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class TripPlaceDTO(BaseModel):
@@ -16,6 +16,10 @@ class TripPlaceDTO(BaseModel):
     lat: float | None = None
     lon: float | None = None
     country_code: str | None = None
+
+
+class TripImageSelectDTO(BaseModel):
+    page_id: int = Field(gt=0, strict=True)
 
 
 class TripListItemDTO(BaseModel):

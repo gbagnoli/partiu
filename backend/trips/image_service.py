@@ -1,12 +1,46 @@
 """Fetches and caches a trip's destination photo from Wikipedia — a distinct
 concern from trip CRUD, kept out of service.py."""
 
+import asyncio
+import io
 import random
 from pathlib import Path
 
-from ..integrations.wikipedia.client import fetch_trip_image, find_trip_image
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+from ..integrations.wikipedia import commons
+from ..integrations.wikipedia.client import (
+    atomic_write_image,
+    fetch_trip_image,
+    find_trip_image,
+    trip_image_path,
+)
 from .errors import TripError
 from .repository import TripRepository
+
+UPLOAD_MAX_BYTES = 10 * 1024 * 1024
+MAX_IMAGE_PIXELS = 50_000_000
+MAX_IMAGE_DIMENSION = 1920
+
+
+def _webp_image(data: bytes) -> bytes:
+    if len(data) > UPLOAD_MAX_BYTES:
+        raise TripError("The image is too large", 413)
+    try:
+        with Image.open(io.BytesIO(data)) as probe:
+            if probe.format not in {"JPEG", "PNG", "WEBP"}:
+                raise TripError("Upload a JPEG, PNG, or WebP image", 415)
+            if probe.width * probe.height > MAX_IMAGE_PIXELS:
+                raise TripError("The image is too large", 413)
+            image = ImageOps.exif_transpose(probe).convert("RGB")
+            image.thumbnail((MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION), Image.Resampling.LANCZOS)
+    except TripError:
+        raise
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, ValueError):
+        raise TripError("That file is not a valid image", 422)
+    output = io.BytesIO()
+    image.save(output, "WEBP", quality=82, method=4)
+    return output.getvalue()
 
 
 class TripImageService:
@@ -49,6 +83,33 @@ class TripImageService:
             city = city.split("(")[0].split(",")[0].strip()
         return city or iata
 
+    async def search_commons(self, trip_id: str, user_id: int, query: str) -> list[dict]:
+        self._require_access(trip_id, user_id)
+        try:
+            return await commons.search_commons(query)
+        except commons.CommonsError as exc:
+            raise TripError(str(exc), exc.status_code) from exc
+
+    async def select_commons_image(self, trip_id: str, user_id: int, page_id: int) -> None:
+        self._require_access(trip_id, user_id)
+        try:
+            data = await commons.select_commons_image(page_id)
+        except commons.CommonsError as exc:
+            raise TripError(str(exc), exc.status_code) from exc
+        converted = await asyncio.to_thread(_webp_image, data)
+        await asyncio.to_thread(atomic_write_image, trip_image_path(trip_id), converted)
+        self._repository.set_image_fetched_at(trip_id, _now_iso())
+
+    def upload_image(self, trip_id: str, user_id: int, data: bytes) -> None:
+        self._require_access(trip_id, user_id)
+        converted = _webp_image(data)
+        atomic_write_image(trip_image_path(trip_id), converted)
+        self._repository.set_image_fetched_at(trip_id, _now_iso())
+
+    def _require_access(self, trip_id: str, user_id: int) -> None:
+        if not self._can_access(trip_id, user_id):
+            raise TripError("Trip not found", 404)
+
     async def get_trip_image_path(self, trip_id: str, user_id: int) -> Path:
         """Return the on-disk Path to the trip's cached destination photo,
         fetching it on first request. Raises TripError if none is available."""
@@ -80,7 +141,7 @@ class TripImageService:
         raise TripError("No image available", 404)
 
     async def refresh_trip_image(self, trip_id: str, user_id: int) -> None:
-        """Delete the current image and fetch a different random one."""
+        """Fetch a different random image, preserving the current one on failure."""
         if not self._can_access(trip_id, user_id):
             raise TripError("Trip not found", 404)
 
