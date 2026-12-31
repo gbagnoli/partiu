@@ -92,6 +92,7 @@ def measure(email_msg, rules) -> dict:
     )
     from backend.parsers.gds_eticket import extract_gds_eticket
     from backend.parsers.kitinerary import extract_kitinerary_flights
+    from backend.parsers.marriott import extract_marriott_stays
     from backend.parsers.schema_org import (
         extract_flight_reservations,
         extract_lodging_reservations,
@@ -124,6 +125,7 @@ def measure(email_msg, rules) -> dict:
             extract_lodging_reservations(email_msg)
             or extract_booking_com_stays(email_msg)
             or extract_trip_com_stays(email_msg)
+            or extract_marriott_stays(email_msg)
         )
         row["rentals"] = len(extract_car_rentals(email_msg))
         rule = match_rule_to_email(email_msg, rules)

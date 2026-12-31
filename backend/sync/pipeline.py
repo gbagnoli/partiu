@@ -1221,6 +1221,9 @@ def run_email_sync_for_user(user: dict) -> dict:
         # reader is sender-gated, so downloading these is safe: it still returns
         # nothing for anything that is not a rental template it knows.
         sender_patterns.extend(CAR_RENTAL_SENDER_PATTERNS)
+        # Marriott confirmations have no schema.org markup and may have no
+        # flight words in their subject, so let the stay reader see them.
+        sender_patterns.append(r"@res-marriott\.com(?:>|$)")
 
         logger.info(
             "User %d: Fetching emails since %s from %s", user_id, since_date, imap["gmail_address"]

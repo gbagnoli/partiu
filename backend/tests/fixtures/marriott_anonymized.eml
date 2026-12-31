@@ -1,0 +1,70 @@
+From: Test Forwarder <forwarder@example.invalid>
+To: Test Guest <guest@example.com>
+Date: Thu, 04 May 2028 10:00:01 +0000
+Subject: Reservation Confirmation #70001234 for Harborlight Meridian Hotel
+Message-ID: <marriott-fixture-1@example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============4518144990862291427=="
+
+--===============4518144990862291427==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+From: Marriott Hotels & Resorts Reservations <reservations@res-marriott.com>
+Date: Tue, 02 May 2028 09:00:00 +0000
+Subject: Reservation Confirmation #70001234 for Harborlight Meridian Hotel
+To: Test Guest <guest@example.com>
+ReplyCode: MC|CNF|en_US
+Harborlight Meridian Hotel
+18 Example Lane, Northport 12345, Exampleland
++1 555 0101
+Harborlight Meridian Hotel
+18 Example Lane, Northport 12345, Exampleland
++1 555 0101
+Thank you for booking with us, Mr. Test Passenger.
+Your reservation details and stay information.
+Check-In
+Thu, May 11, 2028
+03:00 PM
+Check-Out
+Fri, May 12, 2028
+12:00 PM
+Room 1
+Confirmation Number: 70001234
+Deluxe, Guest room, 1 King
+Guests per room:
+1 Adult
+Total Cash Rate
+181.00 CAD
+Estimated Government Taxes & Fees
+19.00 CAD
+Total for Stay
+200.00 CAD
+
+--===============4518144990862291427==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<!doctype html><html><body><table role=3D"presentation" cellpadding=3D"8" cel=
+lspacing=3D"0" border=3D"0" width=3D"600"><tr><td>From: Marriott Hotels &amp;=
+ Resorts Reservations &lt;reservations@res-marriott.com&gt;</td></tr><tr><td>=
+Date: Tue, 02 May 2028 09:00:00 +0000</td></tr><tr><td>Subject: Reservation C=
+onfirmation #70001234 for Harborlight Meridian Hotel</td></tr><tr><td>To: Tes=
+t Guest &lt;guest@example.com&gt;</td></tr><tr><td>ReplyCode: MC|CNF|en_US</t=
+d></tr><tr><td>Harborlight Meridian Hotel</td></tr><tr><td>18 Example Lane, N=
+orthport 12345, Exampleland</td></tr><tr><td>+1 555 0101</td></tr><tr><td>Har=
+borlight Meridian Hotel</td></tr><tr><td>18 Example Lane, Northport 12345, Ex=
+ampleland</td></tr><tr><td>+1 555 0101</td></tr><tr><td>Thank you for booking=
+ with us, Mr. Test Passenger.</td></tr><tr><td>Your reservation details and s=
+tay information.</td></tr><tr><td>Check-In</td></tr><tr><td>Thu, May 11, 2028=
+</td></tr><tr><td>03:00 PM</td></tr><tr><td>Check-Out</td></tr><tr><td>Fri, M=
+ay 12, 2028</td></tr><tr><td>12:00 PM</td></tr><tr><td>Room 1</td></tr><tr><t=
+d>Confirmation Number: 70001234</td></tr><tr><td>Deluxe, Guest room, 1 King</=
+td></tr><tr><td>Guests per room:</td></tr><tr><td>1 Adult</td></tr><tr><td>To=
+tal Cash Rate</td></tr><tr><td>181.00 CAD</td></tr><tr><td>Estimated Governme=
+nt Taxes &amp; Fees</td></tr><tr><td>19.00 CAD</td></tr><tr><td>Total for Sta=
+y</td></tr><tr><td>200.00 CAD</td></tr></table></body></html>
+
+--===============4518144990862291427==--
