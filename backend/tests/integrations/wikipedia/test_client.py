@@ -218,7 +218,7 @@ class TestFetchTripImage:
         result = asyncio.run(fetch_trip_image("existing-trip", "London"))
         assert result is True
 
-    def test_force_refresh_deletes_existing(self, test_db):
+    def test_force_refresh_failure_preserves_existing(self, test_db):
         from backend.integrations.wikipedia.client import fetch_trip_image, trip_image_path
 
         p = trip_image_path("trip-refresh")
@@ -227,7 +227,7 @@ class TestFetchTripImage:
         with patch("backend.integrations.wikipedia.client._get_photo_urls", AsyncMock(return_value=[])):
             result = asyncio.run(fetch_trip_image("trip-refresh", "London", force_refresh=True))
 
-        assert not p.exists()
+        assert p.read_bytes() == b"old image"
         assert result is False
 
     def test_returns_false_when_no_urls(self, test_db):

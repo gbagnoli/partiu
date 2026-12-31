@@ -210,6 +210,7 @@ describe('TripDetailPage', () => {
   });
 
   it('asks the API for a different image when it is clicked', async () => {
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
     mockGet.mockResolvedValue(TRIP);
     mockRefreshImage.mockResolvedValue({ ok: true });
     const { container } = render(TripDetailPage, { props: { params: { id: 'trip-1' } } });
@@ -220,6 +221,14 @@ describe('TripDetailPage', () => {
     await fireEvent.click(container.querySelector('.trip-card-img-refresh')!);
 
     await waitFor(() => expect(mockRefreshImage).toHaveBeenCalledWith('trip-1'));
+  });
+
+  it('does not replace a failed cover automatically', async () => {
+    mockGet.mockResolvedValue(TRIP);
+    const { container } = render(TripDetailPage, { props: { params: { id: 'trip-1' } } });
+    await waitFor(() => expect(container.querySelector('.trip-detail-cover-img')).toBeInTheDocument());
+    await fireEvent.error(container.querySelector('.trip-detail-cover-img')!);
+    expect(mockRefreshImage).not.toHaveBeenCalled();
   });
 
   // The header answers "what is on this trip" without scrolling: every kind it

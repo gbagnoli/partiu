@@ -2,7 +2,9 @@
 Trip CRUD routes.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+import asyncio
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 
 from ..auth import get_current_user
@@ -24,10 +26,12 @@ from .dto import (
     TripCreateResponseDTO,
     TripDetailDTO,
     TripIdResponseDTO,
+    TripImageSelectDTO,
     TripListResponseDTO,
     TripUpdateDTO,
 )
 from .errors import TripError
+from .image_service import UPLOAD_MAX_BYTES
 from .mappers import trip_to_detail_dto, trip_to_list_item_dto
 
 router = APIRouter(prefix="/api/trips", tags=["trips"])
@@ -216,8 +220,42 @@ async def get_trip_image(trip_id: str, user: dict = Depends(get_current_user)):
     return FileResponse(
         str(image_path),
         media_type=media_type,
-        headers={"Cache-Control": "public, max-age=86400, stale-while-revalidate=604800"},
+        headers={"Cache-Control": "private, no-store"},
     )
+
+
+@router.post("/{trip_id}/image", status_code=204)
+async def upload_trip_image(
+    trip_id: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)
+):
+    """Set a trip cover from a user supplied JPEG, PNG, or WebP image."""
+    if file.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise HTTPException(status_code=415, detail="Upload a JPEG, PNG, or WebP image")
+    data = await file.read(UPLOAD_MAX_BYTES + 1)
+    if len(data) > UPLOAD_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="The image is too large")
+    try:
+        await asyncio.to_thread(trip_image_service.upload_image, trip_id, user["id"], data)
+    except TripError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+
+
+@router.get("/{trip_id}/image/search")
+async def search_trip_images(trip_id: str, q: str = "", user: dict = Depends(get_current_user)):
+    try:
+        return await trip_image_service.search_commons(trip_id, user["id"], q)
+    except TripError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+
+
+@router.post("/{trip_id}/image/select", status_code=204)
+async def select_trip_image(
+    trip_id: str, body: TripImageSelectDTO, user: dict = Depends(get_current_user)
+):
+    try:
+        await trip_image_service.select_commons_image(trip_id, user["id"], body.page_id)
+    except TripError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
 
 
 @router.get("/{trip_id}/immich-album/status", response_model=ImmichAlbumStatusDTO)

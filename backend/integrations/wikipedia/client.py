@@ -9,8 +9,11 @@ falling back to the pageimages thumbnail if that returns nothing.
 
 import io
 import logging
+import os
 import random
+import threading
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import httpx
 from PIL import Image
@@ -21,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 _MAX_WIDTH = 800
 _WEBP_QUALITY = 82
+_IMAGE_WRITE_LOCK = threading.RLock()
 
 # Wikimedia requires a descriptive User-Agent with contact info
 _HEADERS = {
@@ -67,6 +71,38 @@ def find_trip_image(trip_id: str) -> Path | None:
     if jpg.exists():
         return jpg
     return None
+
+
+def atomic_write_image(
+    path: Path,
+    data: bytes,
+    *,
+    check_current: bool = False,
+    expected_identity: tuple[int, int] | None = None,
+) -> bool:
+    """Replace an image atomically so a failed refresh leaves the old image intact."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
+    try:
+        with NamedTemporaryFile(dir=path.parent, suffix=path.suffix, delete=False) as temp:
+            temp_path = Path(temp.name)
+            temp.write(data)
+            temp.flush()
+            os.fsync(temp.fileno())
+        with _IMAGE_WRITE_LOCK:
+            if check_current:
+                try:
+                    current = path.stat()
+                    identity: tuple[int, int] | None = (current.st_ino, current.st_mtime_ns)
+                except FileNotFoundError:
+                    identity = None
+                if identity != expected_identity:
+                    return False
+            os.replace(temp_path, path)
+    finally:
+        if temp_path:
+            temp_path.unlink(missing_ok=True)
+    return True
 
 
 def _parse_json_safe(r: httpx.Response) -> dict:
@@ -166,17 +202,14 @@ async def fetch_trip_image(trip_id: str, city_name: str, force_refresh: bool = F
     """
     Fetch a destination photo for a trip and save it to disk as WebP.
 
-    On force_refresh the existing file is deleted so a different random photo is picked.
-    Returns True if an image was saved successfully.
+    A forced refresh replaces the image only after download and only if no manual
+    choice superseded the image that refresh began with. Returns True if an image
+    is available after the attempt.
     """
     dest = trip_image_path(trip_id)  # .webp canonical path
 
-    if force_refresh:
-        dest.unlink(missing_ok=True)
-        # Also remove legacy jpg so find_trip_image won't return the old one
-        (dest.with_suffix(".jpg")).unlink(missing_ok=True)
-
-    if dest.exists():
+    initial = dest.stat() if dest.exists() else None
+    if dest.exists() and not force_refresh:
         return True
 
     logger.info(
@@ -198,7 +231,16 @@ async def fetch_trip_image(trip_id: str, city_name: str, force_refresh: bool = F
                     except Exception as e:
                         logger.warning("Image processing failed for %s: %s", url, e)
                         continue
-                    dest.write_bytes(webp_bytes)
+                    # A manual upload/selection may have landed during the network
+                    # request. Never let a lazy fetch overwrite that newer choice.
+                    expected = (initial.st_ino, initial.st_mtime_ns) if initial else None
+                    if not atomic_write_image(
+                        dest, webp_bytes, check_current=True, expected_identity=expected
+                    ):
+                        return True
+                    # Do not remove the previous image until a replacement is
+                    # successfully written; failures keep the existing cover.
+                    dest.with_suffix(".jpg").unlink(missing_ok=True)
                     logger.info("Saved trip image (WebP): %s", dest)
                     return True
             except Exception as e:
