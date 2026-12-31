@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "reservations": [
+    {
+      "type": "stay",
+      "name": "Hotel Example",
+      "check_in": "2027-04-12T15:00",
+      "check_out": "2027-04-15T11:00",
+      "booking_reference": "1234567"
+    }
+  ]
+}

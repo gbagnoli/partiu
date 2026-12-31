@@ -422,7 +422,22 @@ uv run python tools/parse_eml.py backend/tests/fixtures/myairline_anonymized.eml
 # 3. Add rule + extractor, then scaffold a test automatically
 uv run python tools/parse_eml.py backend/tests/fixtures/myairline_anonymized.eml \
     --generate-test --out backend/tests/test_myairline_parser.py
+
+# For a new parser gap, archive confirmation.eml, expected.json and metadata.json
+# under backend/tests/fixtures/<source>/, then replay the expected result.
+uv run python tools/parse_eml.py backend/tests/fixtures/<source>/confirmation.eml \
+    --expected backend/tests/fixtures/<source>/expected.json \
+    --generate-test --out backend/tests/test_marriott_parser.py
 ```
+
+`expected.json` uses schema version 1 and a `reservations` array. Each entry is
+either a `stay` (`name`, `check_in`, `check_out`, `address`, `country_code`,
+`booking_reference`) or a `flight` (`flight_number`, `departure_airport`,
+`arrival_airport`, `departure_time`, `arrival_time`, `booking_reference`). The
+replay is offline: it runs only built-in structural readers. Generated tests
+assert the exact reservation count and every non-null expected field, so a
+currently unsupported email creates a failing test that turns green when its
+reader is implemented.
 
 ### Report a parsing failure
 
