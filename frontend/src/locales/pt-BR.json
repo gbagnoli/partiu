@@ -334,6 +334,7 @@
   "settings.parser_samples_approved": "Aprovadas",
   "settings.parser_samples_incomplete": "Incompletas",
   "settings.parser_samples_preview": "Pré-visualização em texto simples sanitizado",
+  "settings.parser_samples_metadata": "Parser {parser} · anonimização {anonymization} · resultado {outcome} · remetente {domain}",
   "settings.parser_samples_expected": "Resultados esperados (JSON)",
   "settings.parser_samples_redactions": "Remoções adicionais (um texto exato por linha)",
   "settings.parser_samples_shift": "Deslocar datas em dias (aplicado uma vez sobre o deslocamento atual)",

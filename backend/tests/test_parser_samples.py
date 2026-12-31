@@ -76,8 +76,8 @@ class TestParserSamples:
         with db_write() as conn:
             conn.execute("INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (51, 'sample_pipeline', 'x', 0, '2026-01-01')")
         service.set_enabled(51, True)
-        raw = b"From: Passenger <passenger@example.com>\nMessage-ID: <template-51@airline.example>\nSubject: Booking confirmation AB123\n\nBooking reference: ABC123\nFlight AB123\n"
-        wrapped = EmailMessage("<template-51@airline.example>", "passenger@example.com", "Booking confirmation AB123", "Booking reference: ABC123\nFlight AB123", None, raw_eml=raw)
+        raw = b"From: Passenger <passenger@example.com>\nMessage-ID: <template-51@airline.example>\nSubject: Fwd: Booking confirmation AB123\n\nBooking reference: ABC123\nFlight AB123\n"
+        wrapped = EmailMessage("<template-51@airline.example>", "passenger@example.com", "Fwd: Booking confirmation AB123", "Booking reference: ABC123\nFlight AB123", None, raw_eml=raw)
         assert service.capture_unsupported_booking(wrapped, 51)
         assert service.attach_expected(51, "<template-51@airline.example>", [{"type": "flight", "flight_number": "AB123", "departure_airport": "MAD", "arrival_airport": "LHR", "departure_time": "2026-01-02T10:00", "arrival_time": "2026-01-02T11:00", "booking_reference": "ABC123"}])
         sample = service.list_samples(51)[0]
@@ -109,6 +109,14 @@ class TestParserSamples:
         assert service.get_sample(61, sample_id) is None
         assert service.list_samples(61) == []
         assert not (tmp_path / "private" / "61" / sample_id).exists()
+        orphan_id = "12345678-1234-5678-1234-567812345678"
+        orphan = tmp_path / "private" / "61" / orphan_id
+        orphan.mkdir(parents=True)
+        (orphan / "confirmation.eml").write_text("orphan")
+        import os
+        os.utime(orphan, (1, 1))
+        service.prune_samples()
+        assert not orphan.exists()
 
     def test_per_user_count_quota_keeps_newest_only(self, test_db, monkeypatch, tmp_path):
         monkeypatch.setattr(service.settings, "PARSER_SAMPLES_ENABLED", True)
@@ -131,6 +139,54 @@ class TestParserSamples:
     def test_capture_is_off_until_user_and_server_opt_in(self, test_db, monkeypatch):
         monkeypatch.setattr(service.settings, "PARSER_SAMPLES_ENABLED", False)
         assert service.capture_reviewed_booking(2, "Subject: confirmation\n\nbody", {"reservations": []}) is None
+
+    def test_forward_gate_metadata_and_mime_boundary_dedup(self, test_db, monkeypatch, tmp_path):
+        monkeypatch.setattr(service.settings, "PARSER_SAMPLES_ENABLED", True)
+        monkeypatch.setattr(service, "_sample_dir", lambda: tmp_path / "private")
+        from backend.database import db_write
+        from backend.parsers.email_connector import EmailMessage
+        with db_write() as conn:
+            conn.execute("INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (81, 'sample_meta', 'x', 0, '2026-01-01')")
+        service.set_enabled(81, True)
+        raw1 = b'From: airline@booking.example\nMessage-ID: <meta1@example>\nSubject: Fwd: Booking AB123\nContent-Type: multipart/alternative; boundary="random-one"\n\n--random-one\nContent-Type: text/plain\n\nBooking reference: ABC123\nFlight AB123\n--random-one--\n'
+        raw2 = raw1.replace(b"random-one", b"random-two").replace(b"meta1", b"meta2")
+        a = EmailMessage("<meta1@example>", "airline@booking.example", "Fwd: Booking AB123", "Booking reference: ABC123\nFlight AB123", None, raw_eml=raw1)
+        b = EmailMessage("<meta2@example>", "airline@booking.example", "Fwd: Booking AB123", "Booking reference: ABC123\nFlight AB123", None, raw_eml=raw2)
+        assert service.capture_unsupported_booking(a, 81)
+        assert service.capture_unsupported_booking(b, 81)
+        items = service.list_samples(81)
+        assert len(items) == 1
+        meta = items[0]["metadata"]
+        assert meta["parser_version"] and meta["anonymization_version"] == "1"
+        assert meta["booking_type"] == "flight" and meta["native_outcome"] == "unsupported"
+        assert meta["sender_domain"] == "booking.example" and meta["language"] == "en"
+        marketing = EmailMessage("<x>", "airline@booking.example", "Fwd: Newsletter offer", "Booking reference: ABC123 Flight AB123", None)
+        ordinary = EmailMessage("<y>", "airline@booking.example", "Booking confirmation", "Booking reference: ABC123 Flight AB123", None)
+        assert not service.capture_unsupported_booking(marketing, 81)
+        assert not service.capture_unsupported_booking(ordinary, 81)
+
+    def test_samples_with_removed_attachments_cannot_be_approved(self, test_db, monkeypatch, tmp_path):
+        monkeypatch.setattr(service.settings, "PARSER_SAMPLES_ENABLED", True)
+        monkeypatch.setattr(service, "_sample_dir", lambda: tmp_path / "private")
+        from email.message import EmailMessage
+
+        from backend.database import db_write
+        with db_write() as conn:
+            conn.execute("INSERT INTO users (id, username, password_hash, is_admin, created_at) VALUES (82, 'sample_incomplete', 'x', 0, '2026-01-01')")
+        service.set_enabled(82, True)
+        msg = EmailMessage()
+        msg["From"] = "airline@example.com"
+        msg["Message-ID"] = "<attachment@example>"
+        msg["Subject"] = "Booking confirmation"
+        msg.set_content("Flight AB123")
+        msg.add_attachment(b"pdf", maintype="application", subtype="pdf", filename="ticket.pdf")
+        sample_id = service.capture_reviewed_booking(82, msg, {"reservations": []})
+        assert sample_id and service.attach_expected(82, "<attachment@example>", [])
+        incomplete = service.get_sample(82, sample_id)
+        assert incomplete and incomplete["status"] == "incomplete"
+        import pytest
+        with pytest.raises(ValueError, match="attachments"):
+            service.update_sample(82, sample_id, {"schema_version": 1, "reservations": []})
 
 
 class TestParserSamplesAPI:
@@ -170,8 +226,8 @@ class TestParserSamplesPipelineHook:
         with db_write() as conn:
             user_id = conn.execute("INSERT INTO users (username, password_hash, is_admin) VALUES ('pipeline_sample', 'h', 0)").lastrowid
         service.set_enabled(user_id, True)
-        raw = b"From: booker@example.invalid\nMessage-ID: <pipeline@airline.example>\nSubject: Booking confirmation\n\nBooking reference: ABC123\nFlight AB123"
-        message = EmailMessage("<pipeline@airline.example>", "booker@example.invalid", "Booking confirmation", "Booking reference: ABC123\nFlight AB123", None, raw_eml=raw)
+        raw = b"From: booker@example.invalid\nMessage-ID: <pipeline@airline.example>\nSubject: Fwd: Booking confirmation\n\nBooking reference: ABC123\nFlight AB123"
+        message = EmailMessage("<pipeline@airline.example>", "booker@example.invalid", "Fwd: Booking confirmation", "Booking reference: ABC123\nFlight AB123", None, raw_eml=raw)
         with (
             patch("backend.sync.pipeline.import_lodging_from_email", return_value=[]),
             patch("backend.sync.pipeline.import_car_rentals_from_email", return_value=[]),
