@@ -842,6 +842,11 @@ export interface ReviewCandidate {
   email_date: string | null;
   hints: ReviewHints;
   booking_reference: string | null;
+  ai_outcome?: string | null;
+  ai_reservations?: StructuredReservation[] | null;
+  ai_warnings?: string[] | null;
+  ai_updated_at?: string | null;
+  manual_only?: boolean;
 }
 
 export interface ReviewLeg {
@@ -854,11 +859,40 @@ export interface ReviewLeg {
   booking_reference: string;
 }
 
+export type StructuredReservation =
+  | {
+      type: 'flight'; booking_reference: string | null; flight_number: string;
+      departure_airport: string; arrival_airport: string; departure_time: string;
+      arrival_time: string; seat: string | null; cabin: string | null; airline: string | null;
+    }
+  | {
+      type: 'stay'; booking_reference: string | null; name: string; check_in: string;
+      check_out: string; address: string | null; country_code: string | null;
+    };
+
+export interface StructuredReviewResult {
+  outcome: string;
+  reservations: StructuredReservation[];
+  warnings: string[];
+  retryable: boolean;
+}
+
 export const emailReviewApi = {
-  list: () => get<{ items: ReviewCandidate[]; ai_available: boolean }>('/api/email-review'),
+  list: () => get<{ items: ReviewCandidate[]; ai_available: boolean; structured_ai_available?: boolean; ai_consent?: boolean; ai_mode?: string; parser_samples_available?: boolean }>('/api/email-review'),
   count: () => get<{ count: number }>('/api/email-review/count'),
   draft: (id: string) =>
     post<{ legs: (ReviewLeg & { doubts: Record<string, string> })[] }>(`/api/email-review/${id}/draft`),
+  extract: (id: string, retry = false) =>
+    post<StructuredReviewResult>(`/api/email-review/${id}/${retry ? 'retry' : 'extract'}`),
+  importReservations: (
+    id: string,
+    reservations: StructuredReservation[],
+    tripId: string | null,
+    attachParserSample: boolean,
+  ) => post<{ flight_ids: string[]; stay_ids: string[]; trip_ids: string[] }>(
+    `/api/email-review/${id}/reservations/import`,
+    { reservations, trip_id: tripId, attach_parser_sample: attachParserSample },
+  ),
   importLegs: (id: string, legs: ReviewLeg[]) =>
     post<{ flight_ids: string[]; trip_ids: string[] }>(`/api/email-review/${id}/import`, { legs }),
   dismiss: (id: string) => post<null>(`/api/email-review/${id}/dismiss`),
@@ -893,6 +927,8 @@ export const receivedEmailsApi = {
   /** These mails off the list for good. */
   dismiss: (messageIds: string[]) =>
     post<null>('/api/received-emails/dismiss', { message_ids: messageIds }),
+  reportIncomplete: (messageIds: string[], detail?: string) =>
+    post<null>('/api/received-emails/report-incomplete', { message_ids: messageIds, detail }),
 };
 
 export const integrationsApi = {

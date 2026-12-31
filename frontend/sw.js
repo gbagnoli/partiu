@@ -86,6 +86,24 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (url.pathname.startsWith('/api/')) {
+    // Booking review records contain private message-derived data. Keep both
+    // candidate metadata and extracted reservations on the network only; the
+    // offline trip copy must never include them either.
+    if (url.pathname.startsWith('/api/email-review') ||
+        url.pathname.startsWith('/api/received-emails') ||
+        url.pathname.startsWith('/api/parser-samples') ||
+        url.pathname === '/api/settings/email-ai') {
+      event.respondWith((async () => {
+        // Remove a copy written by an older worker before this exclusion existed.
+        if (event.request.method === 'GET') {
+          const cache = await caches.open(API_CACHE);
+          await cache.delete(event.request);
+        }
+        return fetch(event.request);
+      })());
+      return;
+    }
+
     // A trip's live stream (Server-Sent Events) never goes through the
     // worker: caching or re-wrapping it would buffer an endless response, and
     // the stream is only meaningful live.
