@@ -1,0 +1,26 @@
+MIME-Version: 1.0
+Message-ID: <synthetic-forwarded-booking@example.invalid>
+Subject: Fwd: Booking confirmation
+From: Traveller <traveller@example.com>
+Date: Tue, 06 Apr 2027 09:00:00 +0000
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+---------- Forwarded message ---------
+From: noreply@booking.com
+Subject: Thanks! Your booking is confirmed at Hotel Example
+Date: Tue, 06 Apr 2027 08:00:00 +0000
+To: traveller@example.com
+
+Booking.com
+Confirmation: 1234567
+Thanks Test! Your booking in Lisbon is confirmed.
+Hotel Example is expecting you on Mon 12 Apr.
+
+Reservation details
+Check-in Monday, 12 April 2027 (15:00 - 23:00)
+Check-out Thursday, 15 April 2027 (until 11:00)
+Your reservation 3 nights, Twin Room
+You booked for 1 adult
+Location
+1 Example Street, Lisbon, Portugal

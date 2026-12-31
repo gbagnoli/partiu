@@ -1,0 +1,13 @@
+MIME-Version: 1.0
+Message-ID: <synthetic-unsupported-stay@example.invalid>
+Subject: Booking confirmation
+From: Sample Sender <sender@hotel.example.invalid>
+Date: Tue, 06 Apr 2027 09:00:00 +0000
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Booking reference: SAMPLE-REFERENCE
+Guest: Sample Traveller
+Hotel Example
+Check-in: 2027-04-12
+Check-out: 2027-04-15

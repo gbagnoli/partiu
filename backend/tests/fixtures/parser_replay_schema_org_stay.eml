@@ -1,0 +1,9 @@
+MIME-Version: 1.0
+Message-ID: <synthetic-schema-stay@example.invalid>
+Subject: Your hotel booking
+From: Bookings <booking@example.invalid>
+Date: Tue, 06 Apr 2027 09:00:00 +0000
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+<html><body><script type="application/ld+json">{"@context":"https://schema.org","@type":"LodgingReservation","reservationNumber":"SAMPLE-REFERENCE","reservationFor":{"@type":"LodgingBusiness","name":"Hotel Example","address":{"@type":"PostalAddress","addressLocality":"Lisbon","addressCountry":"PT"}},"checkinDate":"2027-04-12","checkoutDate":"2027-04-15"}</script></body></html>

@@ -15,8 +15,11 @@ Options:
 import argparse
 import email as stdlib_email
 import json
+import os
+import re
 import sys
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 # Make sure the project root is on sys.path so backend is importable.
@@ -43,22 +46,32 @@ def _load_eml(path: Path):
     for part in msg.walk():
         ct = part.get_content_type()
         payload = part.get_payload(decode=True)
+        charset = part.get_content_charset() or "utf-8"
+        decoded = payload.decode(charset, errors="replace") if isinstance(payload, bytes) else ""
         if ct == "text/plain" and not body:
-            body = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else ""
+            body = decoded
         elif ct == "text/html" and not html_body:
-            html_body = payload.decode("utf-8", errors="replace") if isinstance(payload, bytes) else ""
+            html_body = decoded
         elif ct == "application/pdf":
             if isinstance(payload, bytes):
                 pdf_attachments.append(payload)
 
+    try:
+        message_date = parsedate_to_datetime(msg.get("Date")) if msg.get("Date") else None
+        if message_date and message_date.tzinfo is None:
+            message_date = message_date.replace(tzinfo=UTC)
+    except (TypeError, ValueError, OverflowError):
+        message_date = None
+
     return EmailMessage(
-        message_id=f"debug-{path.name}",
+        message_id=msg.get("Message-ID") or f"debug-{path.name}",
         sender=decode_header_value(msg.get("From") or ""),
         subject=decode_header_value(msg.get("Subject") or ""),
         body=body,
-        date=datetime.now(tz=UTC),
+        date=message_date,
         html_body=html_body,
         pdf_attachments=pdf_attachments,
+        raw_eml=raw,
     )
 
 
@@ -112,9 +125,115 @@ def _actual_value(reservation: dict, key: str):
     return value.isoformat() if isinstance(value, datetime) else value
 
 
-def _compare(expected: dict, kind: str | None, actual: list[dict]) -> list[str]:
+def _compare_time(expected: str, actual, *, reservation: dict, key: str) -> bool:
+    """Compare ISO times by their stated semantics, including schema.org UTC.
+
+    Naive flight expectations describe local airport wall time. schema.org
+    timestamps carry true UTC and are converted back through the airport's
+    timezone before comparison. Explicitly zoned expectations compare instants.
+    Stay times remain local wall-clock values.
+    """
+    if isinstance(actual, datetime):
+        got = actual
+    elif isinstance(actual, str):
+        try:
+            got = datetime.fromisoformat(actual.replace("Z", "+00:00"))
+        except ValueError:
+            return actual.startswith(expected)
+    else:
+        return False
+    try:
+        wanted = datetime.fromisoformat(expected.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+
+    if len(expected) == 10:
+        return wanted.date() == got.date()
+
+    flight_key = "departure_airport" if key == "departure_time" else "arrival_airport"
+    airport_code = reservation.get(flight_key)
+    is_flight_utc = reservation.get("_replay_type") == "flight" and reservation.get(
+        "_times_already_utc"
+    )
+    if wanted.tzinfo is not None and got.tzinfo is not None:
+        return wanted.astimezone(UTC) == got.astimezone(UTC)
+
+    # An unzoned expected flight time is local at its airport. Convert it to
+    # UTC only for the schema.org reader, whose source stamps are already UTC.
+    if wanted.tzinfo is None and got.tzinfo is not None and is_flight_utc:
+        try:
+            from backend.airports.timezone import get_airport_timezone_name
+            from zoneinfo import ZoneInfo
+
+            zone = get_airport_timezone_name(airport_code) if airport_code else None
+            if zone:
+                wanted = wanted.replace(tzinfo=ZoneInfo(zone)).astimezone(UTC)
+                return wanted == got.astimezone(UTC)
+        except Exception:
+            return False
+        # Without airport coordinates the local/UTC relationship is unknown;
+        # refusing to compare prevents a timezone error from looking like a pass.
+        return False
+
+    if wanted.tzinfo is None and got.tzinfo is not None:
+        got = got.replace(tzinfo=None)
+    elif wanted.tzinfo is not None and got.tzinfo is None:
+        return False
+
+    # Expected strings can intentionally specify only minute precision.
+    if len(expected) <= 16:
+        return wanted.replace(second=0, microsecond=0) == got.replace(second=0, microsecond=0)
+    return wanted == got
+
+
+def _normalised_text(value: str, key: str) -> str:
+    value = " ".join(value.split())
+    if key in {"flight_number", "departure_airport", "arrival_airport", "booking_reference"}:
+        return value.replace(" ", "").upper()
+    if key == "name":
+        return value.casefold()
+    return value
+
+
+def _validate_expected(expected: dict) -> list[str]:
+    """Reject empty or underspecified archive expectations before replay."""
+    if not isinstance(expected, dict):
+        return ["expected file must be a JSON object"]
     problems = []
-    reservations = expected["reservations"]
+    if expected.get("schema_version") != 1:
+        problems.append("expected file must have schema_version: 1")
+    reservations = expected.get("reservations")
+    if not isinstance(reservations, list) or not reservations:
+        problems.append("expected reservations must be a non-empty array")
+        return problems
+    required = {
+        "flight": ("flight_number", "departure_airport", "arrival_airport", "departure_time", "arrival_time"),
+        "stay": ("name", "check_in", "check_out"),
+    }
+    for i, reservation in enumerate(reservations):
+        if not isinstance(reservation, dict):
+            problems.append(f"reservation {i}: expected an object")
+            continue
+        kind = reservation.get("type")
+        if kind not in required:
+            problems.append(f"reservation {i}: unsupported expected type")
+            continue
+        for field in required[kind]:
+            value = reservation.get(field)
+            if not isinstance(value, str) or not value.strip():
+                problems.append(f"reservation {i}: {field} must be a non-empty string")
+        for field in ("departure_airport", "arrival_airport"):
+            code = reservation.get(field)
+            if kind == "flight" and isinstance(code, str) and not re.fullmatch(r"[A-Za-z]{3}", code):
+                problems.append(f"reservation {i}: {field} must be a three-letter airport code")
+    return problems
+
+
+def _compare(expected: dict, kind: str | None, actual: list[dict]) -> list[str]:
+    problems = _validate_expected(expected)
+    if problems:
+        return problems
+    reservations = expected.get("reservations", [])
     if kind is None:
         problems.append("no built-in parser extracted a reservation")
     if len(actual) != len(reservations):
@@ -128,22 +247,25 @@ def _compare(expected: dict, kind: str | None, actual: list[dict]) -> list[str]:
             if key == "type" or value is None:
                 continue
             got = _actual_value(actual[i], key)
-            if isinstance(value, str) and isinstance(got, str) and key.endswith(("_time", "_in", "_out")):
-                matches = got.startswith(value)
+            if key in {"departure_time", "arrival_time", "check_in", "check_out"}:
+                matches = _compare_time(value, got, reservation=actual[i], key=key)
+            elif isinstance(value, str) and isinstance(got, str):
+                matches = _normalised_text(got, key) == _normalised_text(value, key)
             else:
                 matches = got == value
             if not matches:
-                problems.append(f"reservation {i} {key}: expected {value!r}, got {got!r}")
+                problems.append(f"reservation {i} {key}: expected value did not match extracted value")
     return problems
 
 
-def _generate_expected_test(eml_path: Path, expected: dict) -> str:
-    fixture_name = eml_path.name
+def _generate_expected_test(
+    eml_path: Path, expected: dict, output_path: Path | None = None
+) -> str:
+    # Generated tests resolve the fixture from their own file so outputs can be
+    # run wherever they were written. No absolute host paths or extra copies.
+    generated_in = output_path.resolve().parent if output_path else (ROOT / "backend/tests")
+    fixture_path = Path(os.path.relpath(eml_path.resolve(), generated_in)).as_posix()
     encoded = json.dumps(expected, ensure_ascii=False, indent=2)
-    try:
-        fixture_path = eml_path.resolve().relative_to((ROOT / "backend/tests").resolve()).as_posix()
-    except ValueError:
-        fixture_path = f"fixtures/{fixture_name}"
     return f'''"""Offline archived email replay regression."""
 import json
 from pathlib import Path
@@ -412,8 +534,9 @@ def main():
 
     if args.expected:
         expected = json.loads(args.expected.read_text())
-        if expected.get("schema_version") != 1 or not isinstance(expected.get("reservations"), list):
-            parser.error("expected file must have schema_version: 1 and a reservations array")
+        expected_problems = _validate_expected(expected)
+        if expected_problems:
+            parser.error("invalid expected file: " + "; ".join(expected_problems))
         replay_kind, actual = _replay(args.eml)
         problems = _compare(expected, replay_kind, actual)
         print("Offline expected-data replay:")
@@ -423,8 +546,9 @@ def main():
         else:
             print(f"  PASS  {len(actual)} {replay_kind} reservation(s) match expected.json")
         if args.generate_test:
-            test_src = _generate_expected_test(args.eml, expected)
+            test_src = _generate_expected_test(args.eml, expected, args.out)
             if args.out:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
                 args.out.write_text(test_src)
                 print(f"  Test written to {args.out}")
             else:
