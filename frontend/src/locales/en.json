@@ -350,6 +350,7 @@
   "settings.parser_samples_approved": "Approved",
   "settings.parser_samples_incomplete": "Incomplete",
   "settings.parser_samples_preview": "Sanitised plain text preview",
+  "settings.parser_samples_metadata": "Parser {parser} · anonymisation {anonymization} · outcome {outcome} · sender {domain}",
   "settings.parser_samples_expected": "Expected results (JSON)",
   "settings.parser_samples_redactions": "Additional redactions (one exact string per line)",
   "settings.parser_samples_shift": "Shift dates by days (applied once relative to current shift)",

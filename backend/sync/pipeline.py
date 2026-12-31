@@ -1195,7 +1195,8 @@ def _process_emails(
         try:
             from ..parser_samples import capture_unsupported_booking
 
-            capture_unsupported_booking(email_msg, user_id)
+            deliberate = not llm_needs_flight_signal or id(email_msg) in logged_received_ids
+            capture_unsupported_booking(email_msg, user_id, source="submitted" if deliberate else "sync")
         except Exception as e:  # noqa: BLE001 - samples must never stop sync
             logger.warning("User %d: parser sample capture failed: %s", user_id, e)
         try:

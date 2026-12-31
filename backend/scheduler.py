@@ -28,6 +28,7 @@ def start_scheduler():
     from .integrations.aircraft.sync import run_aircraft_sync
     from .integrations.routes.data import refresh_routes
     from .notifications.reminder_job import run_push_notifications
+    from .parser_samples.service import prune_samples
     from .sync.pipeline import run_email_sync
 
     sync_interval = int(get_global_setting("sync_interval_minutes", "10"))
@@ -74,6 +75,14 @@ def start_scheduler():
         trigger=IntervalTrigger(hours=1),
         id="flight_status_sync",
         name="Flight Status Sync",
+        replace_existing=True,
+    )
+
+    _scheduler.add_job(
+        prune_samples,
+        trigger=IntervalTrigger(hours=24),
+        id="parser_sample_prune",
+        name="Parser Sample Pruning",
         replace_existing=True,
     )
 

@@ -43,6 +43,41 @@ def _sample_dir() -> Path:
     return db_path.parent / f".{db_path.name}.parser-samples"
 
 
+def _parser_version() -> str:
+    try:
+        from ..parsers.builtin_rules import PARSER_VERSION
+        return PARSER_VERSION
+    except Exception:
+        return "unknown"
+
+
+def _sender_domain(message: Message) -> str:
+    address = email.utils.parseaddr(str(message.get("From", "")))[1]
+    return address.rsplit("@", 1)[-1].lower() if "@" in address else "unknown"
+
+
+def _booking_type(expected: dict | None) -> str:
+    reservations = expected.get("reservations", []) if isinstance(expected, dict) else []
+    kinds = {item.get("type") for item in reservations if isinstance(item, dict)}
+    return "+".join(sorted(kind for kind in kinds if kind in {"flight", "stay"})) or "unknown"
+
+
+def _language(message: Any) -> str:
+    text = (str(message.get("Subject", "")) + " " + " ".join(
+        str(part.get_content()) for part in message.walk() if part.get_content_type() == "text/plain"
+    )).casefold()
+    markers = {
+        "pt": ("reserva", "passagem", "voo", "localizador"),
+        "es": ("reserva", "vuelo", "localizador", "confirmación"),
+        "de": ("buchung", "flug", "reservierung"),
+        "fr": ("réservation", "vol", "billet"),
+        "it": ("prenotazione", "volo", "biglietto"),
+        "sv": ("bokning", "flyg", "resehandling"),
+        "tr": ("rezervasyon", "uçuş", "bilet"),
+    }
+    return max(markers, key=lambda lang: sum(word in text for word in markers[lang])) if any(word in text for group in markers.values() for word in group) else "en"
+
+
 def _raw_bytes(message: Message | bytes | str) -> bytes:
     if isinstance(message, bytes):
         return message
@@ -201,6 +236,14 @@ def sanitize_eml(raw: bytes, sample_seed: str) -> tuple[bytes, bool]:
         if msg.get(key):
             del msg[key]
     msg["Message-ID"] = f"<{hashlib.sha256(sample_seed.encode()).hexdigest()[:24]}@sample.invalid>"
+    # MIME boundaries are transport-generated randomness, not template content.
+    # Canonicalize them recursively so identical mail hashes identically.
+    def canonicalize(part: Any, path: str = "0") -> None:
+        if part.is_multipart():
+            part.set_boundary("sample-" + hashlib.sha256(path.encode()).hexdigest()[:16])
+            for index, child in enumerate(part.iter_parts()):
+                canonicalize(child, f"{path}.{index}")
+    canonicalize(msg)
     return msg.as_bytes(policy=email.policy.SMTP), incomplete
 
 
@@ -252,8 +295,14 @@ def _create(user_id: int, message: Message | bytes | str, source: str, expected:
     now = datetime.now(UTC)
     safe_expected = _sanitize_expected(expected) if expected is not None else None
     expires = now + timedelta(days=max(1, settings.PARSER_SAMPLES_RETENTION_DAYS))
-    safe_metadata = {k: v for k, v in (metadata or {}).items() if k in {"parser_version", "reason", "source"} and isinstance(v, (str, int, float, bool, type(None)))}
-    safe_metadata.update({"incomplete": incomplete, "source": source})
+    safe_metadata = {k: v for k, v in (metadata or {}).items() if k in {"parser_version", "reason", "source", "native_outcome", "booking_type", "language", "sender_domain"} and isinstance(v, (str, int, float, bool, type(None)))}
+    safe_metadata.update({"incomplete": incomplete, "source": source,
+                          "parser_version": str(safe_metadata.get("parser_version") or _parser_version()),
+                          "anonymization_version": "1",
+                          "native_outcome": str(safe_metadata.get("native_outcome") or ("incomplete_attachment" if incomplete else "unsupported")),
+                          "booking_type": str(safe_metadata.get("booking_type") or _booking_type(safe_expected)),
+                          "language": str(safe_metadata.get("language") or _language(original_msg)),
+                          "sender_domain": str(safe_metadata.get("sender_domain") or _sender_domain(original_msg))})
     folder = _sample_dir() / str(user_id) / sample_id
     folder.mkdir(mode=0o700, parents=True)
     os.chmod(_sample_dir(), 0o700)
@@ -281,7 +330,7 @@ def _create(user_id: int, message: Message | bytes | str, source: str, expected:
 def capture_unsupported_booking(email_msg: Any, user_id: int, source: str = "sync") -> bool:
     """Capture a deliberate booking-like unsupported message, independent of AI."""
     try:
-        from ..parsers.booking_signal import looks_like_flight_booking
+        from ..parsers.booking_signal import _MARKETING_SUBJECT, looks_like_flight_booking
 
         if hasattr(email_msg, "body"):
             subject = str(getattr(email_msg, "subject", ""))
@@ -289,12 +338,19 @@ def capture_unsupported_booking(email_msg: Any, user_id: int, source: str = "syn
         else:
             subject = str(email_msg.get("Subject", ""))
             text = "\n".join(str(p.get_content()) for p in email_msg.walk() if p.get_content_type() in {"text/plain", "text/html"})
+        # Sync capture is limited to mail the traveller deliberately forwarded.
+        # Uploaded and reviewed mail use their explicit capture functions.
+        from ..parsers.email_connector import FORWARDED_SUBJECT_RE
+        if source == "sync" and not FORWARDED_SUBJECT_RE.search(subject):
+            return False
+        if _MARKETING_SUBJECT.search(subject):
+            return False
         flight_booking = looks_like_flight_booking(subject, text)
         stay_subject = bool(re.search(r"(?i)\b(?:booking|reservation|stay|accommodation|hotel)\b", subject)) and not bool(re.search(r"(?i)\b(?:offer|discount|newsletter|inspiration|deal|sale)\b", subject))
         stay_booking = stay_subject and bool(re.search(r"(?i)\b(?:check[- ]?in|arrival)\b", text)) and bool(re.search(r"(?i)\b(?:check[- ]?out|departure)\b", text))
         if not (flight_booking or stay_booking):
             return False
-        return _create(user_id, email_msg, source, metadata={"reason": "unsupported_booking" if flight_booking else "unsupported_stay"}) is not None
+        return _create(user_id, email_msg, source, metadata={"reason": "unsupported_booking" if flight_booking else "unsupported_stay", "booking_type": "flight" if flight_booking else "stay"}) is not None
     except Exception:
         return False
 
@@ -342,7 +398,7 @@ def attach_expected(user_id: int, message_id: str, reservations: list[dict]) -> 
     _prune(user_id)
     digest = hashlib.sha256(message_id.strip().lower().encode()).hexdigest()
     with db_conn() as conn:
-        row = conn.execute("SELECT sample_id AS id FROM parser_sample_sources WHERE user_id=? AND source_key=?", (user_id, digest)).fetchone()
+        row = conn.execute("SELECT s.id, s.status FROM parser_sample_sources p JOIN parser_samples s ON s.id=p.sample_id WHERE p.user_id=? AND p.source_key=?", (user_id, digest)).fetchone()
     if not row:
         return False
     allowed = {
@@ -360,11 +416,11 @@ def attach_expected(user_id: int, message_id: str, reservations: list[dict]) -> 
     expected = _sanitize_expected({"schema_version": 1, "reservations": filtered})
     _atomic_write(_sample_dir() / str(user_id) / row["id"] / "expected.json", json.dumps(expected, sort_keys=True, indent=2).encode())
     with db_write() as conn:
-        conn.execute("UPDATE parser_samples SET expected=?, status='pending' WHERE id=? AND user_id=?", (json.dumps(expected), row["id"], user_id))
+        conn.execute("UPDATE parser_samples SET expected=?, status=CASE WHEN status='incomplete' THEN 'incomplete' ELSE 'pending' END WHERE id=? AND user_id=?", (json.dumps(expected), row["id"], user_id))
     return True
 
 
-def _prune(user_id: int | None = None) -> None:
+def _prune(user_id: int | None = None, cleanup_orphans: bool = False) -> None:
     root = _sample_dir()
     if not root.exists():
         return
@@ -400,6 +456,27 @@ def _prune(user_id: int | None = None) -> None:
             shutil.rmtree(folder, ignore_errors=True)
     for row in expired:
         shutil.rmtree(root / str(row["user_id"]) / row["id"], ignore_errors=True)
+    # Only the daily maintenance job removes orphan directories. Capture writes
+    # files before the row transaction, so request-time cleanup could race an
+    # in-flight capture. Require UUID names and a one-hour grace period too.
+    if cleanup_orphans:
+        with db_conn() as conn:
+            live = {(str(row["user_id"]), row["id"]) for row in conn.execute("SELECT user_id,id FROM parser_samples")}
+        grace = datetime.now(UTC).timestamp() - 3600
+        for owner_dir in root.iterdir():
+            if owner_dir.is_symlink() or not owner_dir.is_dir() or not owner_dir.name.isdigit():
+                continue
+            for sample_dir in owner_dir.iterdir():
+                try:
+                    uuid.UUID(sample_dir.name)
+                except (ValueError, AttributeError):
+                    continue
+                if sample_dir.is_symlink() or not sample_dir.is_dir() or (owner_dir.name, sample_dir.name) in live:
+                    continue
+                if sample_dir.stat().st_mtime < grace:
+                    shutil.rmtree(sample_dir, ignore_errors=True)
+            if not any(owner_dir.iterdir()):
+                owner_dir.rmdir()
 
 
 def list_samples(user_id: int, status: str | None = None) -> list[dict]:
@@ -421,6 +498,11 @@ def list_samples(user_id: int, status: str | None = None) -> list[dict]:
         }
         for row in rows
     ]
+
+
+def prune_samples() -> None:
+    """Scheduled retention and orphan-artifact cleanup."""
+    _prune(cleanup_orphans=True)
 
 
 def get_sample(user_id: int, sample_id: str) -> dict | None:
@@ -527,6 +609,8 @@ def update_sample(
     item = get_sample(user_id, sample_id)
     if not item:
         return False
+    if item["status"] == "incomplete" or item["metadata"].get("incomplete"):
+        raise ValueError("Samples with removed attachments cannot be approved")
     folder = _sample_dir() / str(user_id) / sample_id
     eml_path = folder / "confirmation.eml"
     previous_shift = int(item["metadata"].get("date_shift_days", 0))

@@ -94,13 +94,16 @@
   </div>
   {#each items as item (item.id)}
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--border)">
-      <button class="btn btn-secondary btn-sm" onclick={() => open(item.id)}>{item.source} · {item.status} · {new Date(item.created_at).toLocaleDateString()}</button>
+      <button class="btn btn-secondary btn-sm" onclick={() => open(item.id)}>{item.source} · {item.metadata.booking_type ?? 'booking'} · {item.metadata.language ?? 'unknown'} · {item.status} · {new Date(item.created_at).toLocaleDateString()}</button>
       <button class="btn btn-secondary btn-sm" onclick={() => remove(item.id)}>Delete</button>
     </div>
   {/each}
   {#if active}
     <div style="margin-top:16px">
       <h3>{$t("settings.parser_samples_preview")}</h3>
+      <p style="font-size:0.875rem;color:var(--text-secondary)">
+        {$t("settings.parser_samples_metadata", { values: { parser: String(active.metadata.parser_version ?? 'unknown'), anonymization: String(active.metadata.anonymization_version ?? 'unknown'), outcome: String(active.metadata.native_outcome ?? 'unknown'), domain: String(active.metadata.sender_domain ?? 'unknown') } })}
+      </p>
       <pre style="max-height:300px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere">{active.preview}</pre>
       <label class="form-label" for="parser-sample-expected">{$t("settings.parser_samples_expected")}</label>
       <textarea id="parser-sample-expected" bind:value={expectedText} rows="12" spellcheck="false"></textarea>
@@ -109,7 +112,7 @@
       <label class="form-label" for="parser-sample-date-shift">{$t("settings.parser_samples_shift")}</label>
       <input id="parser-sample-date-shift" type="number" min="-3650" max="3650" bind:value={dateShiftDays} />
       <div style="display:flex;gap:8px;margin-top:8px">
-        <button class="btn btn-primary" onclick={approve}>{$t("settings.parser_samples_approve")}</button>
+        <button class="btn btn-primary" onclick={approve} disabled={active.status === 'incomplete' || Boolean(active.metadata.incomplete)}>{$t("settings.parser_samples_approve")}</button>
         <button class="btn btn-secondary" onclick={() => download(active!.id)}>{$t("settings.parser_samples_download")}</button>
       </div>
     </div>
