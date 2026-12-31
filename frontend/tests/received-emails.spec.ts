@@ -104,7 +104,7 @@ test('a partial native import can be submitted separately for manual AI review',
   await signInPage(page, USER.username, USER.password);
   await page.goto('/#/received-emails');
   await expect(page.getByTestId('received-item')).toBeVisible();
-  const upload = page.getByLabel('received.review_with_ai');
+  const upload = page.getByLabel('Send this .eml to AI review');
   await upload.setInputFiles({
     name: 'partial-booking.eml',
     mimeType: 'message/rfc822',
