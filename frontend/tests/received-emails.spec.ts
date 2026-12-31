@@ -75,3 +75,42 @@ test('without a forwarding address the plain empty state stays', async ({ page }
   await expect(page.getByText('No upcoming flights')).toBeVisible({ timeout: 15000 });
   await expect(page.getByTestId('welcome-card')).toHaveCount(0);
 });
+
+test('a partial native import can be submitted separately for manual AI review', async ({ page }) => {
+  const selectedEml = [
+    'From: airline@example.test',
+    'Message-ID: <manual-partial@example.test>',
+    'Subject: Partial booking details',
+    '',
+    'TP123 FLN 2027-05-01 10:00 GRU 11:00',
+  ].join('\r\n');
+  let submitted: unknown;
+  let nativeImports = 0;
+
+  await page.route('**/api/received-emails', (route) => route.fulfill({ json: LIST }));
+  await page.route('**/api/received-emails/seen', (route) => route.fulfill({ status: 204 }));
+  await page.route('**/api/email-review', (route) => route.fulfill({
+    json: { items: [], ai_available: false, structured_ai_available: true, ai_consent: true, ai_mode: 'manual' },
+  }));
+  await page.route('**/api/email-review/manual', async (route) => {
+    submitted = route.request().postDataJSON();
+    await route.fulfill({ status: 201, json: { candidate_id: 'manual-candidate' } });
+  });
+  await page.route('**/api/sync/upload-eml', async (route) => {
+    nativeImports += 1;
+    await route.fulfill({ status: 200, json: {} });
+  });
+
+  await signInPage(page, USER.username, USER.password);
+  await page.goto('/#/received-emails');
+  await expect(page.getByTestId('received-item')).toBeVisible();
+  const upload = page.getByLabel('received.review_with_ai');
+  await upload.setInputFiles({
+    name: 'partial-booking.eml',
+    mimeType: 'message/rfc822',
+    buffer: Buffer.from(selectedEml, 'utf8'),
+  });
+
+  await expect.poll(() => submitted).toEqual({ eml: selectedEml });
+  expect(nativeImports).toBe(0);
+});
