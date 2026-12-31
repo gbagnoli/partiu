@@ -32,6 +32,7 @@ class Trip:
     image_fetched_at: str | None
     rating: float | None
     note: str | None
+    image_credit: dict[str, str] | None = None
 
 
 @dataclass

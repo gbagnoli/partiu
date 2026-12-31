@@ -86,6 +86,7 @@ export interface UserListItem extends User {
 export interface Trip {
   id: string;
   name: string;
+  image_credit?: { photographer: string; photographer_url: string; source_url: string } | null;
   start_date: string | null;
   end_date: string | null;
   /** The dates the traveller declared, before any booking widens them. */

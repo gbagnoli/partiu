@@ -6,7 +6,7 @@ Field set intentionally mirrors the original route's ``dict(row)`` shape exactly
 byte-for-byte rather than trimming it, since trimming is a separate decision.
 """
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class TripPlaceDTO(BaseModel):
@@ -19,7 +19,14 @@ class TripPlaceDTO(BaseModel):
 
 
 class TripImageSelectDTO(BaseModel):
-    page_id: int = Field(gt=0, strict=True)
+    page_id: int | None = Field(default=None, gt=0, strict=True)
+    photo_id: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def require_one_source(self):
+        if (self.page_id is None) == (self.photo_id is None):
+            raise ValueError("Provide exactly one of page_id or photo_id")
+        return self
 
 
 class TripListItemDTO(BaseModel):
@@ -42,6 +49,7 @@ class TripListItemDTO(BaseModel):
     created_at: str
     updated_at: str
     image_fetched_at: str | None
+    image_credit: dict[str, str] | None = None
     rating: float | None
     note: str | None
     is_owner: bool
@@ -90,6 +98,7 @@ class TripDetailDTO(BaseModel):
     created_at: str
     updated_at: str
     image_fetched_at: str | None
+    image_credit: dict[str, str] | None = None
     rating: float | None
     note: str | None
     is_owner: bool

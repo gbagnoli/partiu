@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from ..integrations import unsplash
 from ..integrations.wikipedia import commons
 from ..integrations.wikipedia.client import (
     atomic_write_image,
@@ -83,10 +84,24 @@ class TripImageService:
             city = city.split("(")[0].split(",")[0].strip()
         return city or iata
 
-    async def search_commons(self, trip_id: str, user_id: int, query: str) -> list[dict]:
+    async def search_commons(
+        self, trip_id: str, user_id: int, query: str
+    ) -> list[dict]:
         self._require_access(trip_id, user_id)
         try:
             return await commons.search_commons(query)
+        except commons.CommonsError as exc:
+            raise TripError(str(exc), exc.status_code) from exc
+
+    async def search_images(self, trip_id: str, user_id: int, query: str, page: int) -> dict:
+        self._require_access(trip_id, user_id)
+        if unsplash.enabled():
+            try:
+                return await unsplash.search(query, page)
+            except unsplash.UnsplashError as exc:
+                raise TripError(str(exc), exc.status_code) from exc
+        try:
+            return await commons.search_page(query, page)
         except commons.CommonsError as exc:
             raise TripError(str(exc), exc.status_code) from exc
 
@@ -99,6 +114,17 @@ class TripImageService:
         converted = await asyncio.to_thread(_webp_image, data)
         await asyncio.to_thread(atomic_write_image, trip_image_path(trip_id), converted)
         self._repository.set_image_fetched_at(trip_id, _now_iso())
+
+    async def select_unsplash_image(self, trip_id: str, user_id: int, photo_id: str) -> dict[str, str]:
+        self._require_access(trip_id, user_id)
+        try:
+            data, credit = await unsplash.select(photo_id)
+        except unsplash.UnsplashError as exc:
+            raise TripError(str(exc), exc.status_code) from exc
+        converted = await asyncio.to_thread(_webp_image, data)
+        await asyncio.to_thread(atomic_write_image, trip_image_path(trip_id), converted)
+        self._repository.set_image_credit(trip_id, _now_iso(), credit)
+        return credit
 
     def upload_image(self, trip_id: str, user_id: int, data: bytes) -> None:
         self._require_access(trip_id, user_id)
@@ -150,9 +176,9 @@ class TripImageService:
             raise TripError("No destination city found", 404)
 
         success = await fetch_trip_image(trip_id, city_name, force_refresh=True)
-        self._repository.set_image_fetched_at(trip_id, _now_iso())
 
         if success and find_trip_image(trip_id):
+            self._repository.set_image_fetched_at(trip_id, _now_iso())
             return
 
         raise TripError("No image available", 404)

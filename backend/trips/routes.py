@@ -4,8 +4,8 @@ Trip CRUD routes.
 
 import asyncio
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from ..auth import get_current_user
 from ..integrations.photon import client as photon
@@ -241,21 +241,32 @@ async def upload_trip_image(
 
 
 @router.get("/{trip_id}/image/search")
-async def search_trip_images(trip_id: str, q: str = "", user: dict = Depends(get_current_user)):
+async def search_trip_images(
+    trip_id: str,
+    q: str = "",
+    page: int | None = Query(default=None, ge=1, le=1000),
+    user: dict = Depends(get_current_user),
+):
     try:
-        return await trip_image_service.search_commons(trip_id, user["id"], q)
+        if page is None:
+            return await trip_image_service.search_commons(trip_id, user["id"], q)
+        return await trip_image_service.search_images(trip_id, user["id"], q, page)
     except TripError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
 
 
-@router.post("/{trip_id}/image/select", status_code=204)
+@router.post("/{trip_id}/image/select")
 async def select_trip_image(
     trip_id: str, body: TripImageSelectDTO, user: dict = Depends(get_current_user)
 ):
     try:
+        if body.photo_id is not None:
+            return await trip_image_service.select_unsplash_image(trip_id, user["id"], body.photo_id)
+        assert body.page_id is not None
         await trip_image_service.select_commons_image(trip_id, user["id"], body.page_id)
     except TripError as e:
         raise HTTPException(status_code=e.status_code, detail=str(e))
+    return Response(status_code=204)
 
 
 @router.get("/{trip_id}/immich-album/status", response_model=ImmichAlbumStatusDTO)

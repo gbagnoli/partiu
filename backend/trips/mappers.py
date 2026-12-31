@@ -31,6 +31,7 @@ def row_to_trip(row: sqlite3.Row) -> Trip:
         created_at=row["created_at"],
         updated_at=row["updated_at"],
         image_fetched_at=row["image_fetched_at"],
+        image_credit=_json_object(_col(row, "image_credit")),
         rating=row["rating"],
         note=row["note"],
     )
@@ -77,6 +78,7 @@ def trip_to_list_item_dto(
         created_at=trip.created_at,
         updated_at=trip.updated_at,
         image_fetched_at=trip.image_fetched_at,
+        image_credit=trip.image_credit,
         rating=trip.rating,
         note=trip.note,
         is_owner=is_owner,
@@ -131,6 +133,7 @@ def trip_to_detail_dto(
         created_at=trip.created_at,
         updated_at=trip.updated_at,
         image_fetched_at=trip.image_fetched_at,
+        image_credit=trip.image_credit,
         rating=trip.rating,
         note=trip.note,
         is_owner=is_owner,
@@ -154,3 +157,13 @@ def _col(row: sqlite3.Row, name: str):
         return row[name]
     except (IndexError, KeyError):
         return None
+
+
+def _json_object(value: str | None) -> dict[str, str] | None:
+    if not value:
+        return None
+    try:
+        parsed = json.loads(value)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None

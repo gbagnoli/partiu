@@ -46,55 +46,63 @@ async def _api(params: dict) -> dict:
 
 
 async def search_commons(query: str) -> list[dict]:
+    result = await search_page(query, 1)
+    return result["items"]
+
+
+async def search_page(query: str, page: int = 1) -> dict:
+    """Return one bounded Commons results page in the shared image-search shape."""
+    page = max(1, min(int(page), 1000))
     query = " ".join(query.split())[:200]
     if not query:
-        return []
+        return {"items": [], "next_page": None, "provider": "commons"}
     params = {
-        "action": "query",
-        "generator": "search",
-        "gsrsearch": f"{query} filetype:bitmap",
-        "gsrnamespace": 6,
-        "gsrlimit": 30,
-        "prop": "imageinfo",
-        "iiprop": "url|extmetadata|mime",
+        "action": "query", "generator": "search",
+        "gsrsearch": f"{query} filetype:bitmap", "gsrnamespace": 6,
+        "gsrlimit": 30, "gsroffset": (page - 1) * 30,
+        "prop": "imageinfo", "iiprop": "url|extmetadata|mime",
         "iiurlwidth": 800,
         "iiextmetadatafilter": "LicenseShortName|UsageTerms|License",
-        "format": "json",
-        "formatversion": 2,
+        "format": "json", "formatversion": 2,
     }
     search_failed = False
     try:
         data = await _api(params)
     except CommonsError:
+        if page > 1:
+            raise
         search_failed = True
         data = {}
-    results = _format_search_results(data)
-    if results:
-        return results
-    # Commons' cirrus index can be busy; its category index is a useful
-    # bounded fallback for destination names that have a category page.
-    try:
-        category = await _api(
-            {
-                "action": "query",
-                "generator": "categorymembers",
-                "gcmtitle": "Category:" + query[:1].upper() + query[1:],
-                "gcmtype": "file",
-                "gcmlimit": 40,
-                "prop": "imageinfo",
-                "iiprop": "url|extmetadata|mime",
-                "iiurlwidth": 800,
-                "iiextmetadatafilter": "LicenseShortName|UsageTerms|License",
-                "format": "json",
-                "formatversion": 2,
-            }
-        )
-    except CommonsError as exc:
-        raise CommonsError("Wikimedia Commons search is temporarily unavailable", 502) from exc
-    results = _format_search_results(category)
-    if not results and search_failed:
-        raise CommonsError("Wikimedia Commons search is temporarily unavailable", 502)
-    return results
+    items = _format_search_results(data)
+    if page == 1 and not items:
+        # Match the compatibility search's category-index fallback when the
+        # Commons keyword index is empty or temporarily behind.
+        try:
+            category = await _api(
+                {
+                    "action": "query", "generator": "categorymembers",
+                    "gcmtitle": "Category:" + query[:1].upper() + query[1:],
+                    "gcmtype": "file", "gcmlimit": 40,
+                    "prop": "imageinfo", "iiprop": "url|extmetadata|mime",
+                    "iiurlwidth": 800,
+                    "iiextmetadatafilter": "LicenseShortName|UsageTerms|License",
+                    "format": "json", "formatversion": 2,
+                }
+            )
+        except CommonsError as exc:
+            raise CommonsError("Wikimedia Commons search is temporarily unavailable", 502) from exc
+        items = _format_search_results(category)
+        # A category continuation is not a keyword-search offset, so expose no
+        # integer next-page cursor when the fallback supplied the results.
+        if not items and search_failed:
+            raise CommonsError("Wikimedia Commons search is temporarily unavailable", 502)
+        return {"items": items, "next_page": None, "provider": "commons"}
+    continuation = data.get("continue")
+    return {
+        "items": items,
+        "next_page": page + 1 if continuation and page < 1000 else None,
+        "provider": "commons",
+    }
 
 
 def _format_search_results(data: dict) -> list[dict]:

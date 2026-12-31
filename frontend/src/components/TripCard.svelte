@@ -192,6 +192,7 @@
   }
 </script>
 
+<div class="trip-card-wrapper">
 <a class="card-link" {href}>
   <article class="card trip-card" data-status={status}>
     <div class="trip-card-cover" class:no-image={imgFailed}>
@@ -270,3 +271,12 @@
     </div>
   </article>
 </a>
+{#if trip.image_credit}
+  <p class="trip-image-credit"><a href={trip.image_credit.photographer_url} target="_blank" rel="noopener noreferrer">{trip.image_credit.photographer}</a> · <a href={trip.image_credit.source_url} target="_blank" rel="noopener noreferrer">Unsplash</a></p>
+{/if}
+</div>
+
+<style>
+  .trip-card-wrapper { min-width: 0; }
+  .trip-image-credit { margin: .25rem .25rem .65rem; font-size: .72rem; color: var(--text-muted, #687386); }
+</style>

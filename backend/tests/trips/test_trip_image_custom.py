@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from PIL import Image
 
+from backend.integrations.unsplash import UnsplashError
 from backend.trips.errors import TripError
 from backend.trips.image_service import TripImageService
 from backend.trips.repository import TripRepository
@@ -31,9 +32,15 @@ def _oriented_jpeg_bytes() -> bytes:
 class _Repository:
     def __init__(self):
         self.fetched_at = None
+        self.credit = None
 
     def set_image_fetched_at(self, trip_id, value):
         self.fetched_at = value
+        self.credit = None
+
+    def set_image_credit(self, trip_id, value, credit):
+        self.fetched_at = value
+        self.credit = credit
 
 
 class TestTripImageProcessing:
@@ -132,3 +139,64 @@ class TestCommonsTripImageSelection:
             asyncio.run(service.select_commons_image("trip-1", 1, 123))
 
         assert destination.read_bytes() == b"previous"
+
+
+class TestUnsplashTripImageSelection:
+    def test_selection_persists_credit_and_processed_image(self, tmp_path, monkeypatch):
+        destination = tmp_path / "banner.webp"
+        repository = _Repository()
+        service = TripImageService(cast(TripRepository, repository))
+        monkeypatch.setattr(service, "_can_access", lambda *_: True)
+        monkeypatch.setattr("backend.trips.image_service.trip_image_path", lambda _: destination)
+        credit = {
+            "photographer": "A Photographer",
+            "photographer_url": "https://unsplash.com/@artist",
+            "source_url": "https://unsplash.com/photos/example",
+        }
+
+        with patch(
+            "backend.trips.image_service.unsplash.select",
+            new=AsyncMock(return_value=(_image_bytes("PNG"), credit)),
+        ) as select:
+            result = asyncio.run(service.select_unsplash_image("trip-1", 1, "photo-id"))
+
+        select.assert_awaited_once_with("photo-id")
+        assert result == credit
+        assert repository.credit == credit
+        with Image.open(destination) as image:
+            assert image.format == "WEBP"
+
+    def test_failed_unsplash_replacement_preserves_image_and_credit(self, tmp_path, monkeypatch):
+        destination = tmp_path / "banner.webp"
+        destination.write_bytes(b"old image")
+        repository = _Repository()
+        repository.credit = {"photographer": "Existing"}
+        service = TripImageService(cast(TripRepository, repository))
+        monkeypatch.setattr(service, "_can_access", lambda *_: True)
+        monkeypatch.setattr("backend.trips.image_service.trip_image_path", lambda _: destination)
+
+        with (
+            patch(
+                "backend.trips.image_service.unsplash.select",
+                new=AsyncMock(side_effect=UnsplashError("unavailable", 502)),
+            ),
+            pytest.raises(TripError),
+        ):
+            asyncio.run(service.select_unsplash_image("trip-1", 1, "photo-id"))
+
+        assert destination.read_bytes() == b"old image"
+        assert repository.credit == {"photographer": "Existing"}
+
+    def test_failed_random_refresh_preserves_existing_credit(self, monkeypatch):
+        repository = _Repository()
+        repository.credit = {"photographer": "Existing"}
+        service = TripImageService(cast(TripRepository, repository))
+        monkeypatch.setattr(service, "_can_access", lambda *_: True)
+        monkeypatch.setattr(service, "_resolve_destination_city", lambda _: "Paris")
+        monkeypatch.setattr("backend.trips.image_service.fetch_trip_image", AsyncMock(return_value=False))
+        monkeypatch.setattr("backend.trips.image_service.find_trip_image", lambda _: None)
+
+        with pytest.raises(TripError):
+            asyncio.run(service.refresh_trip_image("trip-1", 1))
+
+        assert repository.credit == {"photographer": "Existing"}
