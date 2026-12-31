@@ -173,10 +173,73 @@ class TestEndpoint:
         monkeypatch.setenv("AI_EMAIL_API_KEY", "never-return-this")
         initial = auth_client.get("/api/settings/email-ai")
         assert initial.status_code == 200
-        assert initial.json() == {"configured": True, "consent": False, "mode": "manual"}
+        assert initial.json() == {
+            "configured": True,
+            "available": True,
+            "consent": False,
+            "mode": "manual",
+            "provider": "openai",
+            "model": "test-model",
+            "daily_limit": 20,
+            "calls_today": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "successes": 0,
+            "failures": 0,
+        }
         saved = auth_client.put("/api/settings/email-ai", json={"consent": True})
         assert saved.json()["consent"] is True
         assert "never-return-this" not in saved.text
+
+    def test_synthetic_provider_test_requires_cost_ack_and_uses_daily_quota(
+        self, auth_client, monkeypatch
+    ):
+        from backend.integrations.llm import provider
+
+        secret = "never-return-test-secret"
+        monkeypatch.setenv("AI_EMAIL_MODE", "manual")
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
+        monkeypatch.setenv("AI_EMAIL_MODEL", "synthetic-test-model")
+        monkeypatch.setenv("AI_EMAIL_API_KEY", secret)
+        auth_client.put("/api/settings/email-ai", json={"consent": True})
+        with patch.object(provider, "complete_json_with_usage", return_value=(
+            {"hotel_name": "Saffron Lantern Inn", "check_in": "2030-04-12", "check_out": "2030-04-15"},
+            {"input_tokens": 13, "output_tokens": 2},
+        )) as call:
+            refused = auth_client.post("/api/settings/email-ai/test", json={"confirm_cost": False})
+            assert refused.status_code == 400
+            call.assert_not_called()
+            tested = auth_client.post("/api/settings/email-ai/test", json={"confirm_cost": True})
+        assert tested.status_code == 200
+        assert tested.json() == {
+            "outcome": "extracted", "input_tokens": 13, "output_tokens": 2,
+            "calls_today": 1, "daily_limit": 20,
+        }
+        assert secret not in tested.text
+        call.assert_called_once()
+        assert "Saffron Lantern Inn" in call.call_args.kwargs["user"]
+        assert "2030-04-12" in call.call_args.kwargs["user"]
+
+    def test_synthetic_provider_test_marks_wrong_values_as_failure(self, auth_client, monkeypatch):
+        from backend.database import db_conn
+        from backend.integrations.llm import provider
+
+        monkeypatch.setenv("AI_EMAIL_MODE", "manual")
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
+        monkeypatch.setenv("AI_EMAIL_MODEL", "synthetic-test-model")
+        monkeypatch.setenv("AI_EMAIL_API_KEY", "test-secret")
+        auth_client.put("/api/settings/email-ai", json={"consent": True})
+        with patch.object(provider, "complete_json_with_usage", return_value=(
+            {"hotel_name": "Wrong Hotel", "check_in": "2030-04-12", "check_out": "2030-04-15"},
+            {"input_tokens": 9, "output_tokens": 3},
+        )):
+            response = auth_client.post("/api/settings/email-ai/test", json={"confirm_cost": True})
+        assert response.json()["outcome"] == "invalid_response"
+        with db_conn() as conn:
+            row = conn.execute(
+                "SELECT successes,failures FROM email_ai_daily_usage WHERE user_id=1"
+            ).fetchone()
+        assert tuple(row) == (0, 1)
 
     def test_admin_gets_the_status_list(self, auth_client):
         r = auth_client.get("/api/settings/admin/integrations")

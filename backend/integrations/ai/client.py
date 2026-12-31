@@ -20,10 +20,12 @@ Nothing here retries a bad answer or second-guesses its content: the caller
 decides what an answer may contain (see ``suggestions/service.py``).
 """
 
+import email.utils
 import json
 import logging
 import os
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal, overload
 
 import httpx
@@ -44,6 +46,34 @@ class AiNotConfiguredError(Exception):
 
 class AiUnreachableError(Exception):
     """The provider could not be reached, refused the key, or rate-limited us."""
+
+
+class AiTimeoutError(AiUnreachableError):
+    """A provider request exceeded its configured timeout."""
+
+
+class AiRateLimitError(AiUnreachableError):
+    """A provider returned HTTP 429 and may include a retry delay."""
+
+    def __init__(self, retry_after_seconds: int | None = None):
+        super().__init__("The AI provider rate limit was reached")
+        self.retry_after_seconds = retry_after_seconds
+
+
+def _retry_after_seconds(headers) -> int | None:
+    raw = headers.get("retry-after") if headers else None
+    if not raw:
+        return None
+    try:
+        return max(0, min(86400, int(float(raw))))
+    except (TypeError, ValueError):
+        try:
+            at = email.utils.parsedate_to_datetime(raw)
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=UTC)
+            return max(0, min(86400, int((at - datetime.now(UTC)).total_seconds())))
+        except (TypeError, ValueError, OverflowError):
+            return None
 
 
 class AiBadAnswerError(Exception):
@@ -158,7 +188,12 @@ def _anthropic(config: AiConfig, system: str, user: str, schema: dict, max_token
         # A wrong model name or an unsupported option is configuration, not
         # something the traveller can fix by pressing the button again.
         raise AiNotConfiguredError(f"The AI provider rejected the request: {e.message}") from e
-    except (anthropic.RateLimitError, anthropic.APIConnectionError, anthropic.APIStatusError) as e:
+    except anthropic.APITimeoutError as e:
+        raise AiTimeoutError("The AI provider request timed out") from e
+    except anthropic.RateLimitError as e:
+        headers = getattr(getattr(e, "response", None), "headers", None)
+        raise AiRateLimitError(_retry_after_seconds(headers)) from e
+    except (anthropic.APIConnectionError, anthropic.APIStatusError) as e:
         raise AiUnreachableError(f"The AI provider is unavailable: {e}") from e
 
     if response.stop_reason == "refusal":
@@ -217,12 +252,16 @@ def _openai_compatible(
             response = httpx.post(
                 f"{base}/chat/completions", json=body, headers=headers, timeout=config.timeout
             )
+    except httpx.TimeoutException as e:
+        raise AiTimeoutError("The AI provider request timed out") from e
     except httpx.HTTPError as e:
         raise AiUnreachableError(f"The AI provider is unavailable: {e}") from e
     if response.status_code in (401, 403):
         raise AiUnreachableError("The AI provider refused the API key")
     if response.status_code == 404:
         raise AiNotConfiguredError("The AI provider does not know this model or address")
+    if response.status_code == 429:
+        raise AiRateLimitError(_retry_after_seconds(response.headers))
     if response.status_code == 400:
         raise AiNotConfiguredError("The AI provider rejected this structured request")
     if response.status_code >= 400:

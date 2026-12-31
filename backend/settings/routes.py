@@ -13,6 +13,8 @@ from .dto import (
     AirportReloadDTO,
     EmailAiPreferenceDTO,
     EmailAiPreferenceUpdateDTO,
+    EmailAiTestRequestDTO,
+    EmailAiTestResultDTO,
     IntegrationStatusDTO,
     OkMessageDTO,
     SettingsDTO,
@@ -109,31 +111,74 @@ def list_integrations(user: dict = Depends(require_admin)):
 
 @router.get("/email-ai", response_model=EmailAiPreferenceDTO)
 def get_email_ai_preference(user: dict = Depends(get_current_user)):
-    from ..integrations.llm.provider import email_ai_consent, email_ai_mode, email_provider_config
+    from ..integrations.llm.provider import email_ai_settings_summary
 
-    return EmailAiPreferenceDTO(
-        configured=email_provider_config() is not None,
-        consent=email_ai_consent(user["id"]),
-        mode=email_ai_mode(),
-    )
+    return EmailAiPreferenceDTO(**email_ai_settings_summary(user["id"]))
 
 
 @router.put("/email-ai", response_model=EmailAiPreferenceDTO)
 def update_email_ai_preference(
     body: EmailAiPreferenceUpdateDTO, user: dict = Depends(get_current_user)
 ):
-    from ..integrations.llm.provider import (
-        email_ai_consent,
-        email_ai_mode,
-        email_provider_config,
-        set_email_ai_consent,
-    )
+    from ..integrations.llm.provider import email_ai_settings_summary, set_email_ai_consent
 
     set_email_ai_consent(user["id"], body.consent)
-    return EmailAiPreferenceDTO(
-        configured=email_provider_config() is not None,
-        consent=email_ai_consent(user["id"]),
-        mode=email_ai_mode(),
+    return EmailAiPreferenceDTO(**email_ai_settings_summary(user["id"]))
+
+
+@router.post("/email-ai/test", response_model=EmailAiTestResultDTO)
+def test_email_ai_provider(body: EmailAiTestRequestDTO, user: dict = Depends(get_current_user)):
+    from uuid import uuid4
+
+    from ..integrations.llm.provider import (
+        email_ai_json,
+        email_ai_settings_summary,
+        mark_email_ai_result_failed,
+    )
+
+    if not body.confirm_cost:
+        raise HTTPException(status_code=400, detail="Confirm the provider may charge for this test")
+    summary = email_ai_settings_summary(user["id"])
+    if not summary["consent"]:
+        raise HTTPException(status_code=403, detail="Enable email AI consent in Settings first")
+    if not summary["available"]:
+        raise HTTPException(status_code=503, detail="Email AI provider is not available")
+    message_id = f"settings-test-{uuid4()}"
+    expected = {
+        "hotel_name": "Saffron Lantern Inn",
+        "check_in": "2030-04-12",
+        "check_out": "2030-04-15",
+    }
+    result = email_ai_json(
+        user["id"],
+        message_id,
+        system=("Extract the hotel name, check-in date and check-out date from this fictional "
+                "booking. Return the exact values from the booking, without adding anything."),
+        user=("Synthetic provider test only: fictional booking for Saffron Lantern Inn. "
+              "Check-in is 2030-04-12 and check-out is 2030-04-15. No traveller data is present."),
+        schema={
+            "type": "object",
+            "properties": {
+                "hotel_name": {"type": "string"},
+                "check_in": {"type": "string"},
+                "check_out": {"type": "string"},
+            },
+            "required": ["hotel_name", "check_in", "check_out"],
+            "additionalProperties": False,
+        },
+        manual_retry=True,
+    )
+    outcome = result.outcome
+    if outcome == "extracted" and result.data != expected:
+        mark_email_ai_result_failed(user["id"], message_id, "invalid_response")
+        outcome = "invalid_response"
+    updated = email_ai_settings_summary(user["id"])
+    return EmailAiTestResultDTO(
+        outcome=outcome,
+        input_tokens=result.input_tokens,
+        output_tokens=result.output_tokens,
+        calls_today=updated["calls_today"],
+        daily_limit=updated["daily_limit"],
     )
 
 
