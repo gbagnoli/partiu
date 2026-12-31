@@ -25,6 +25,40 @@ def _page(page_id=7, license_name="CC0", url="https://upload.wikimedia.org/file.
 
 
 class TestCommonsSearch:
+    def test_compatibility_search_uses_page_one_category_fallback(self):
+        api = AsyncMock(
+            side_effect=[commons.CommonsError("busy", 502), {"query": {"pages": [_page()]}}]
+        )
+        with patch("backend.integrations.wikipedia.commons._api", api):
+            result = asyncio.run(commons.search_commons("Lisbon"))
+
+        assert result[0]["page_id"] == 7
+        assert api.await_count == 2
+
+    def test_page_one_search_error_falls_back_without_category_cursor(self):
+        api = AsyncMock(
+            side_effect=[commons.CommonsError("busy", 502), {"query": {"pages": [_page()]}, "continue": {"gcmcontinue": "x"}}]
+        )
+        with patch("backend.integrations.wikipedia.commons._api", api):
+            result = asyncio.run(commons.search_page("Lisbon", 1))
+
+        assert result["items"][0]["page_id"] == 7
+        assert result["next_page"] is None
+
+    def test_search_page_returns_legacy_items_and_page_cursor(self):
+        response = {"query": {"pages": [_page()]}, "continue": {"gsroffset": 30}}
+        with patch(
+            "backend.integrations.wikipedia.commons._api", new=AsyncMock(return_value=response)
+        ) as api:
+            result = asyncio.run(commons.search_page("Lisbon", 2))
+
+        assert result["provider"] == "commons"
+        assert result["next_page"] == 3
+        assert result["items"][0]["page_id"] == 7
+        call = api.await_args
+        assert call is not None
+        assert call.args[0]["gsroffset"] == 30
+
     def test_uses_category_fallback_when_keyword_search_is_busy(self):
         api = AsyncMock(
             side_effect=[commons.CommonsError("busy", 502), {"query": {"pages": [_page()]}}]

@@ -276,14 +276,14 @@ export const tripsApi = {
   removeFlight: (tripId: number | string, flightId: number | string) =>
     del<null>(`/api/trips/${tripId}/flights/${flightId}`),
   imageUrl: (id: string) => `/api/trips/${id}/image`,
-  searchTripImages: (id: string, q: string) => get<TripImageSearchResult[]>(`/api/trips/${id}/image/search?q=${encodeURIComponent(q)}`),
+  searchTripImages: (id: string, q: string, page = 1) => get<TripImageSearchResponse>(`/api/trips/${id}/image/search?q=${encodeURIComponent(q)}&page=${page}`),
   async uploadTripImage(id: string, file: File): Promise<void> {
     const form = new FormData();
     form.append('file', file);
     const res = await fetch(`/api/trips/${id}/image`, { method: 'POST', credentials: 'include', body: form });
     if (!res.ok) throw new ApiError(`Request failed (${res.status})`);
   },
-  selectTripImage: (id: string, page_id: number) => post<null>(`/api/trips/${id}/image/select`, { page_id }),
+  selectTripImage: (id: string, selection: { page_id: number } | { photo_id: string }) => post<{ photographer: string; photographer_url: string; source_url: string } | null>(`/api/trips/${id}/image/select`, selection),
   refreshImage: (id: string) => post<{ ok: boolean }>(`/api/trips/${id}/image/refresh`),
   createImmichAlbum: (id: string) => post<ImmichAlbumResponse>(`/api/trips/${id}/immich-album`),
   checkImmichAlbum: (id: string) => get<{ album_id: string | null; exists: boolean }>(`/api/trips/${id}/immich-album/status`),
@@ -293,11 +293,20 @@ export const tripsApi = {
 };
 
 export interface TripImageSearchResult {
-  page_id: number;
+  page_id?: number;
+  photo_id?: string;
   title: string;
   thumbnail_url: string;
   source_url: string;
   license: string;
+  photographer?: string;
+  photographer_url?: string;
+}
+
+export interface TripImageSearchResponse {
+  items: TripImageSearchResult[];
+  next_page: number | null;
+  provider: 'unsplash' | 'commons';
 }
 
 // ---- Flights ----

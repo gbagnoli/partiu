@@ -138,6 +138,7 @@
     refreshingImage = true;
     try {
       await tripsApi.refreshImage(trip.id);
+      trip.image_credit = null;
       tripImageBust.bust(trip.id);
     } finally {
       refreshingImage = false;
@@ -694,7 +695,10 @@
           {refreshingImage ? "…" : "↻"}
         </button>
       </div>
-      <TripImagePicker tripId={trip.id} />
+      <TripImagePicker tripId={trip.id} onSelected={(credit) => { if (trip) trip.image_credit = credit; }} />
+      {#if trip.image_credit}
+        <p class="trip-cover-credit"><a href={trip.image_credit.photographer_url} target="_blank" rel="noopener noreferrer">{trip.image_credit.photographer}</a> · <a href={trip.image_credit.source_url} target="_blank" rel="noopener noreferrer">Unsplash</a></p>
+      {/if}
       <div class="trip-header-route">{trip.name}</div>
       {#if dateRange}
         <div class="trip-header-dates">
@@ -1286,6 +1290,10 @@
     </div>
   {/if}
 </div>
+
+<style>
+  .trip-cover-credit { margin: -.25rem 0 .75rem; font-size: .75rem; color: var(--text-muted, #687386); }
+</style>
 
 {#if showDeleteConfirm}
   <ConfirmModal

@@ -762,7 +762,19 @@ class TripRepository:
 
     def set_image_fetched_at(self, trip_id: str, now: str) -> None:
         with db_write() as conn:
-            conn.execute("UPDATE trips SET image_fetched_at = ? WHERE id = ?", (now, trip_id))
+            conn.execute(
+                "UPDATE trips SET image_fetched_at = ?, image_credit = NULL WHERE id = ?",
+                (now, trip_id),
+            )
+
+    def set_image_credit(self, trip_id: str, now: str, credit: dict[str, str] | None) -> None:
+        import json
+
+        with db_write() as conn:
+            conn.execute(
+                "UPDATE trips SET image_fetched_at = ?, image_credit = ? WHERE id = ?",
+                (now, json.dumps(credit) if credit else None, trip_id),
+            )
 
     # -- Immich album --------------------------------------------------------
 
