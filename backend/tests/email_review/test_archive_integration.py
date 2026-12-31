@@ -22,6 +22,40 @@ from tools.parse_eml import _compare, _replay
 
 
 class TestReviewedBookingArchive:
+    def test_invalid_domain_response_is_counted_as_provider_failure(self, test_db, monkeypatch):
+        monkeypatch.setenv("AI_EMAIL_MODE", "review")
+        monkeypatch.setenv("AI_EMAIL_PROVIDER", "openai")
+        monkeypatch.setenv("AI_EMAIL_MODEL", "synthetic-test-model")
+        monkeypatch.setenv("AI_EMAIL_API_KEY", "synthetic-test-key")
+        user_id = make_user(test_db)
+        provider.set_email_ai_consent(user_id, True)
+        candidate_id = email_review_service.submit_manual(
+            email(subject="Manual hotel booking", body="Hotel Example, April 12 to 15"), user_id
+        )
+
+        with (
+            patch.object(
+                provider,
+                "complete_json_with_usage",
+                return_value=({"classification": "booking", "reservations": [], "warnings": []},
+                              {"input_tokens": 30, "output_tokens": 8}),
+            ),
+            patch(
+                "backend.email_review.ai_schema.parse_response",
+                side_effect=ValueError("synthetic schema failure"),
+            ),
+        ):
+            result = email_review_service.extract(user_id, candidate_id)
+
+        assert result["outcome"] == "invalid_response"
+        with sqlite3.connect(test_db) as conn:
+            usage = conn.execute(
+                "SELECT successes,failures,input_tokens,output_tokens "
+                "FROM email_ai_daily_usage WHERE user_id=?",
+                (user_id,),
+            ).fetchone()
+        assert usage == (0, 1, 30, 8)
+
     def test_forwarded_hotel_review_import_archive_and_replay(self, test_db, monkeypatch, tmp_path):
         monkeypatch.setattr(samples.settings, "PARSER_SAMPLES_ENABLED", True)
         monkeypatch.setattr(samples, "_sample_dir", lambda: tmp_path / "private-samples")

@@ -214,7 +214,11 @@ class EmailReviewService:
         self, user_id: int, candidate_id: str, *, automatic: bool = False, retry: bool = False
     ) -> dict:
         """Extract structured reservations, storing only validated output."""
-        from ..integrations.llm.provider import email_ai_json, email_ai_mode
+        from ..integrations.llm.provider import (
+            email_ai_json,
+            email_ai_mode,
+            mark_email_ai_result_failed,
+        )
         from .ai_schema import JSON_SCHEMA, SYSTEM_PROMPT, parse_response
 
         candidate = self._get(user_id, candidate_id)
@@ -253,6 +257,7 @@ class EmailReviewService:
             except Exception:
                 logger.info("Email AI response failed schema or grounding checks")
                 outcome = "invalid_response"
+                mark_email_ai_result_failed(user_id, candidate["message_id"], outcome)
             if outcome == "booking":
                 required = {
                     "flight": ("flight_number", "departure_airport", "arrival_airport", "departure_time", "arrival_time"),
