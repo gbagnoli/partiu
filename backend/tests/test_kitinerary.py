@@ -9,6 +9,7 @@ import json
 import sys
 import textwrap
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -212,6 +213,32 @@ class TestFailuresAreNeverFatal:
             kitinerary.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 30)
         ):
             assert kitinerary.extract_kitinerary_flights(_email()) == []
+
+    def test_sanitized_js_error_on_success_exit_is_logged(self, use, tmp_path, monkeypatch):
+        use("[]")
+        message = _email(body="private passenger itinerary")
+        stderr = (
+            b"org.kde.kitinerary: JS ERROR: "
+            b"[qrc:/org.kde.pim/kitinerary/extractors/easyjet.js]:30: "
+            b"TypeError: Cannot read private passenger itinerary\n"
+        )
+        result = SimpleNamespace(returncode=0, stderr=stderr, stdout=json.dumps([_LEG]).encode())
+        monkeypatch.setattr(kitinerary.settings, "DB_PATH", str(tmp_path / "diag.db"))
+        monkeypatch.setattr(kitinerary.settings, "EMAIL_LOG_LEVEL", "INFO")
+        with patch.object(kitinerary.subprocess, "run", return_value=result):
+            assert kitinerary.run_extractor(message)
+
+        ui_steps = message._email_diagnostic_steps
+        assert ui_steps[-1]["status"] == "error"
+        assert ui_steps[-1]["reason"] == "javascript_error"
+        assert "script" not in ui_steps[-1]
+        log_path = tmp_path / "logs" / "email-sync.jsonl"
+        records = [json.loads(line) for line in log_path.read_text().splitlines()]
+        diagnostic = records[-1]
+        assert diagnostic["script"] == "easyjet.js"
+        assert diagnostic["line"] == 30
+        assert diagnostic["error_type"] == "TypeError"
+        assert "private passenger itinerary" not in log_path.read_text()
 
 
 # ---------------------------------------------------------------------------

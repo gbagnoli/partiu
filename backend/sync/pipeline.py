@@ -7,12 +7,14 @@ Runs every 10 minutes via APScheduler.
 import logging
 import re
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..airports.timezone import apply_airport_timezones
 from ..database import get_global_setting
+from ..email_diagnostics import event, finish, step, sync_scope
 from ..email_review.service import (
     close_review_if_imported,
     consider_for_review,
@@ -24,7 +26,7 @@ from ..parsers.boarding_pass_extractor import extract_boarding_pass_images, is_c
 from ..parsers.booking_signal import may_describe_a_flight
 from ..parsers.builtin_rules import get_builtin_rules
 from ..parsers.car_rental import CAR_RENTAL_SENDER_PATTERNS
-from ..parsers.email_connector import ImapFetchResult, fetch_emails_imap
+from ..parsers.email_connector import FORWARDED_SUBJECT_RE, ImapFetchResult, fetch_emails_imap
 from ..parsers.engine import (
     extract_flights_from_email,
     match_rule_to_email,
@@ -100,6 +102,25 @@ def _leg_label(flight: dict) -> str:
         flight.get("departure_airport") or "?",
         flight.get("arrival_airport") or "?",
     )
+
+
+def _validation_reason_code(reason: str | None) -> str:
+    text = (reason or "").lower()
+    if "missing airport" in text:
+        return "missing_airport"
+    if "both" in text and "departure and arrival" in text:
+        return "same_airport"
+    if "missing departure or arrival time" in text:
+        return "missing_time"
+    if "not after departure" in text:
+        return "arrival_before_departure"
+    if "short flight" in text:
+        return "duration_too_short"
+    if "long flight" in text:
+        return "duration_too_long"
+    if "faster than any airliner" in text:
+        return "implausible_speed"
+    return "implausible_leg"
 
 
 def _set_sync_status(user_id: int, status: str, error: str = ""):
@@ -749,6 +770,20 @@ def _process_emails(
 
     for email_msg in emails:
         oc = outcomes[id(email_msg)]
+        step(
+            email_msg,
+            "attachment.pdf",
+            "matched" if getattr(email_msg, "pdf_attachments", None) else "skipped",
+            count=len(getattr(email_msg, "pdf_attachments", None) or []),
+            reason=None if getattr(email_msg, "pdf_attachments", None) else "no_pdf",
+        )
+        forwarded = bool(FORWARDED_SUBJECT_RE.search(email_msg.subject or ""))
+        step(
+            email_msg,
+            "forwarded",
+            "matched" if forwarded else "skipped",
+            reason="forwarded_subject" if forwarded else "not_forwarded",
+        )
         # --- Accommodation, from schema.org markup only -------------------
         # Runs on every email, ahead of the processed-email check below. A
         # structural reader cannot invent a booking: it finds a typed
@@ -758,12 +793,20 @@ def _process_emails(
         # email a flight was already read from.
         try:
             stay_ids = import_lodging_from_email(email_msg, user_id)
+            step(
+                email_msg,
+                "parse.lodging",
+                "matched" if stay_ids else "skipped",
+                count=len(stay_ids),
+                reason=None if stay_ids else "no_match",
+            )
             stays_created += len(stay_ids)
             oc.stays += len(stay_ids)
             if stay_ids:
                 produced.add(id(email_msg))
         except Exception as e:  # noqa: BLE001 - never let accommodation stop the sync
             logger.error("User %d: Lodging import error: %s", user_id, e, exc_info=True)
+            step(email_msg, "parse.lodging", "error", reason="import_error")
 
         # --- Car rentals, from the vendors and broker we can read -----------
         # Same footing as the lodging import: `extract_car_rentals` is gated on
@@ -775,12 +818,20 @@ def _process_emails(
         # blocked-sender skip; that list is gone — see parsers/booking_signal.)
         try:
             rental_ids = import_car_rentals_from_email(email_msg, user_id)
+            step(
+                email_msg,
+                "parse.rental",
+                "matched" if rental_ids else "skipped",
+                count=len(rental_ids),
+                reason=None if rental_ids else "no_match",
+            )
             car_rentals_created += len(rental_ids)
             oc.rentals += len(rental_ids)
             if rental_ids:
                 produced.add(id(email_msg))
         except Exception as e:  # noqa: BLE001 - never let a rental stop the sync
             logger.error("User %d: Car rental import error: %s", user_id, e, exc_info=True)
+            step(email_msg, "parse.rental", "error", reason="import_error")
 
         if (
             not skip_dedup
@@ -792,10 +843,18 @@ def _process_emails(
             )
             produced.add(id(email_msg))
             oc.already = True
+            step(email_msg, "dedup", "duplicate", reason="already_processed")
             continue
         try:
             # --- BCBP boarding pass scan (always attempted first) ---
             bcbp_legs, bcbp_updated = _process_bcbp_email(email_msg, user_id)
+            step(
+                email_msg,
+                "parse.bcbp",
+                "matched" if bcbp_legs else "skipped",
+                count=bcbp_legs,
+                reason=None if bcbp_legs else "no_match",
+            )
             if bcbp_legs:
                 flights_updated += bcbp_updated
                 emails_processed += 1
@@ -808,6 +867,15 @@ def _process_emails(
             #    cannot (boarding-pass microdata, check-in mails, seat/cabin).
             rule = match_rule_to_email(email_msg, sorted_rules)
             flights_data = extract_flights_from_email(email_msg, rule) if rule else []
+            step(
+                email_msg,
+                "parse.airline",
+                "matched" if rule else "skipped",
+                count=len(flights_data),
+                reason=None if rule else "no_rule",
+                sender_domain=_sender_domain(email_msg.sender),
+                airline=rule.airline_name if rule else None,
+            )
 
             # A boarding pass enriches a leg rather than describing one. Run it
             # whether or not the rule yielded flights: the email it belongs to
@@ -846,6 +914,13 @@ def _process_emails(
             #    any richer per-leg fields the rule found. Legs are matched on
             #    flight number and route, so agreeing parsers do not duplicate.
             gds_flights = extract_gds_eticket(email_msg, rule)
+            step(
+                email_msg,
+                "parse.gds",
+                "matched" if gds_flights else "skipped",
+                count=len(gds_flights),
+                reason=None if gds_flights else "no_match",
+            )
             if gds_flights:
                 flights_data = merge_flights(flights_data, gds_flights)
 
@@ -857,6 +932,13 @@ def _process_emails(
             #    leg whose markup lacks an airport code or a clock time.
             if not flights_data:
                 flights_data = extract_flight_reservations(email_msg)
+                step(
+                    email_msg,
+                    "parse.schema_org",
+                    "matched" if flights_data else "skipped",
+                    count=len(flights_data),
+                    reason=None if flights_data else "no_match",
+                )
 
             # 4. KDE Itinerary's extractor, when installed (parsers/kitinerary.py):
             #    ~370 per-provider extractors for carriers we have no rule for.
@@ -886,33 +968,35 @@ def _process_emails(
             # (llm_needs_flight_signal False) is always tried.
             llm_ledger = llm_needs_flight_signal and bool(email_msg.message_id)
             llm_tried = False
-            if (
-                not flights_data
-                and _use_llm
-                and (
-                    not llm_needs_flight_signal
-                    or may_describe_a_flight(email_msg.subject, email_msg.body)
-                )
-                and not (
-                    llm_ledger
-                    and _sync_repository.llm_already_tried(
-                        user_id, email_msg.message_id, PARSER_VERSION
-                    )
-                )
-            ):
-                try:
-                    flights_data = llm_extract_flights(email_msg, raise_unreachable=True)
-                    llm_tried = True
-                except LlmUnreachableError:
-                    # Not an answer: ask again at the next sync.
-                    flights_data = []
-                if flights_data:
-                    logger.info(
-                        "User %d: LLM extracted %d flight(s) from %s",
-                        user_id,
-                        len(flights_data),
-                        email_msg.subject[:60],
-                    )
+            if not flights_data:
+                if not _use_llm:
+                    step(email_msg, "parse.ai", "skipped", reason="ai_unavailable")
+                elif llm_needs_flight_signal and not may_describe_a_flight(
+                    email_msg.subject, email_msg.body
+                ):
+                    step(email_msg, "parse.ai", "skipped", reason="flight_signal_required")
+                elif llm_ledger and _sync_repository.llm_already_tried(
+                    user_id, email_msg.message_id, PARSER_VERSION
+                ):
+                    step(email_msg, "parse.ai", "skipped", reason="already_tried")
+                else:
+                    try:
+                        flights_data = llm_extract_flights(email_msg, raise_unreachable=True)
+                        llm_tried = True
+                    except LlmUnreachableError:
+                        # Not an answer: ask again at the next sync.
+                        flights_data = []
+                        step(email_msg, "parse.ai", "error", reason="provider_unreachable")
+                    if flights_data:
+                        logger.info(
+                            "User %d: LLM extracted %d flight(s) from %s",
+                            user_id,
+                            len(flights_data),
+                            email_msg.subject[:60],
+                        )
+                        step(email_msg, "parse.ai", "matched", count=len(flights_data))
+                    elif llm_tried:
+                        step(email_msg, "parse.ai", "skipped", reason="no_result")
 
             if flights_data:
                 flights_data = [apply_airport_timezones(f) for f in flights_data]
@@ -920,11 +1004,21 @@ def _process_emails(
                 # UTC by this point, so impossible legs can actually be spotted.
                 read_legs = flights_data
                 flights_data = validate_flights(flights_data, source=email_msg.subject[:60])
-                oc.dropped = [
-                    f"{_leg_label(f)}: {reject_reason(f) or 'implausible'}"
-                    for f in read_legs
-                    if not any(f is kept for kept in flights_data)
-                ]
+                kept_ids = {id(flight) for flight in flights_data}
+                rejected_reasons: list[str | None] = []
+                oc.dropped = []
+                for flight in read_legs:
+                    if id(flight) in kept_ids:
+                        continue
+                    reason = reject_reason(flight)
+                    rejected_reasons.append(reason)
+                    oc.dropped.append(f"{_leg_label(flight)}: {reason or 'implausible'}")
+                if oc.dropped:
+                    codes = [_validation_reason_code(reason) for reason in rejected_reasons]
+                    for code, count in Counter(codes).items():
+                        step(email_msg, "validation", "rejected", count=count, reason=code)
+                else:
+                    step(email_msg, "validation", "complete", count=len(flights_data))
             if not flights_data:
                 if llm_tried and llm_ledger:
                     _sync_repository.mark_llm_tried(user_id, email_msg.message_id, PARSER_VERSION)
@@ -973,11 +1067,13 @@ def _process_emails(
                             flights_updated += 1
                             oc.updates += 1
                             logger.info("User %d: Updated flight %s with newer email", user_id, fn)
+                            step(email_msg, "flight", "updated", count=1)
                             if _record_reschedule(existing, flight_data, email_msg, user_id):
                                 flights_rescheduled += 1
                         else:
                             oc.updates += 1
                             logger.debug("User %d: Skipping older email for flight %s", user_id, fn)
+                            step(email_msg, "flight", "updated", count=0, reason="older_message")
                         continue
 
                 # INSERT OR IGNORE deduplicates by email_message_id atomically
@@ -997,6 +1093,7 @@ def _process_emails(
                         flight_data.get("departure_airport"),
                         flight_data.get("arrival_airport"),
                     )
+                    step(email_msg, "flight", "created", count=1)
                 else:
                     # Already stored: this user's flight, or (the key being
                     # unique across accounts) someone else's copy of the mail.
@@ -1008,6 +1105,7 @@ def _process_emails(
                     logger.debug(
                         "User %d: Duplicate skipped: %s:%s", user_id, email_msg.message_id, fn
                     )
+                    step(email_msg, "flight", "duplicate", reason="duplicate_email")
 
             # Only now: the legs were saved or matched a stored flight. A save
             # that raised went to the except below, and the email stays on (or
@@ -1027,6 +1125,7 @@ def _process_emails(
             logger.error(err, exc_info=True)
             errors.append(err)
             oc.error = True
+            step(email_msg, "parse", "error", reason="processing_error")
         finally:
             # Report progress every 10 emails to avoid excessive DB writes.
             # Skip total_seen == 0 to avoid resetting the counter to 0 at the
@@ -1041,8 +1140,10 @@ def _process_emails(
     grouping_result = {}
     try:
         grouping_result = auto_group_flights(user_id=user_id)
+        event("grouping", "complete", count=1 if grouping_result else 0)
     except Exception as e:
         logger.error("User %d: Grouping error: %s", user_id, e, exc_info=True)
+        event("grouping", "error", reason="grouping_error")
 
     # --- What else KDE Itinerary read: ground legs, then planner bookings ---
     # After grouping, so a train or a concert finds the trip this same sync
@@ -1091,11 +1192,27 @@ def _process_emails(
 
     # --- What happened to the mail sent in on purpose ----------------------
     # After grouping, so an imported mail can point at its trip.
-    if log_received is not None:
-        for email_msg in emails:
+    for email_msg in emails:
+        oc = outcomes[id(email_msg)]
+        oc.processing_details = finish(
+            email_msg, user_id, "already" if oc.already else oc.summary()[0]
+        )
+        if log_received is not None:
             if log_received(email_msg):
-                received_email_service.record(email_msg, user_id, outcomes[id(email_msg)])
+                received_email_service.record(email_msg, user_id, oc)
 
+    event(
+        "email_batch",
+        "complete",
+        user_id=user_id,
+        total=len(emails),
+        processed=emails_processed,
+        flights_created=flights_created,
+        flights_updated=flights_updated,
+        stays_created=stays_created,
+        car_rentals_created=car_rentals_created,
+        errors=len(errors),
+    )
     return {
         "emails_processed": emails_processed,
         "flights_created": flights_created,
@@ -1141,7 +1258,13 @@ def _send_sync_notifications(user_id: int, flights_created: int) -> None:
 # ---------------------------------------------------------------------------
 
 
-def run_email_sync_for_user(user: dict) -> dict:
+def run_email_sync_for_user(user: dict, source: str = "manual") -> dict:
+    user_id = user.get("id")
+    with sync_scope(source, user_id=user_id):
+        return _run_email_sync_for_user_inner(user, source=source)
+
+
+def _run_email_sync_for_user_inner(user: dict, *, source: str) -> dict:
     """
     Sync email for a single user. Called by run_email_sync() for each user,
     and also directly from the /api/sync/now endpoint.
@@ -1212,6 +1335,12 @@ def run_email_sync_for_user(user: dict) -> dict:
                 },
             )
 
+        event(
+            "sync.mode",
+            "incremental" if incremental else "full",
+            since=since_date.date().isoformat(),
+        )
+
         rules = get_builtin_rules()
         sender_patterns = [r.sender_pattern for r in rules if r.sender_pattern]
         # The fetch filter otherwise sees airline senders and flight keywords
@@ -1242,6 +1371,7 @@ def run_email_sync_for_user(user: dict) -> dict:
 
         if not imap_result.success:
             err_msg = imap_result.error or "IMAP fetch failed"
+            event("imap.fetch", "error", reason="fetch_failed")
             _log_imap_failure(user_id, err_msg)
             _set_sync_status(user_id, "error", err_msg)
             return {"status": "error", "error": err_msg}
@@ -1320,6 +1450,7 @@ def run_email_sync_for_user(user: dict) -> dict:
     except Exception as e:
         err_msg = str(e)
         logger.error("User %d: Sync failed: %s", user_id, err_msg, exc_info=True)
+        event("sync", "error", reason="sync_failed", error_type=type(e).__name__)
         _set_sync_status(user_id, "error", err_msg)
         return {"status": "error", "error": err_msg}
     finally:
@@ -1391,7 +1522,7 @@ def run_email_sync() -> dict:
         if user.get("gmail_app_password"):
             user["gmail_app_password"] = decrypt(user["gmail_app_password"])
         try:
-            result = run_email_sync_for_user(user)
+            result = run_email_sync_for_user(user, source="scheduled")
             results[user["id"]] = result
         except Exception as e:
             logger.error("Sync failed for user %d: %s", user["id"], e, exc_info=True)
@@ -1401,6 +1532,11 @@ def run_email_sync() -> dict:
 
 
 def process_inbound_email(email_msg, user_id: int | None = None) -> dict:
+    with sync_scope("smtp", user_id=user_id):
+        return _process_inbound_email_inner(email_msg, user_id)
+
+
+def _process_inbound_email_inner(email_msg, user_id: int | None = None) -> dict:
     """
     Process a single inbound email (e.g. from the SMTP server).
     Runs through BCBP + HTML parsing, groups flights, triggers aircraft sync.

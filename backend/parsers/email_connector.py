@@ -13,6 +13,7 @@ import logging
 import re
 from datetime import datetime
 
+from ..email_diagnostics import event
 from .booking_signal import FLIGHT_SUBJECT
 
 logger = logging.getLogger(__name__)
@@ -346,9 +347,11 @@ def fetch_emails_imap(
         if status != "OK":
             err = f"IMAP search failed with status: {status}"
             logger.warning(err)
+            event("imap.discover", "error", reason="search_failed")
             return ImapFetchResult(success=False, emails=[], error=err)
 
         msg_ids = data[0].split()
+        event("imap.discover", "complete", count=len(msg_ids))
         # Process most recent first
         msg_ids.reverse()
         conn.logout()
@@ -364,10 +367,15 @@ def fetch_emails_imap(
         # A warning: one failed fetch is often the mail server dropping the
         # connection; the sync pipeline decides when failures are an error.
         logger.warning(err)
+        event("imap.discover", "error", reason="connection_error", error_type=type(e).__name__)
         return ImapFetchResult(success=False, emails=[], error=err)
 
     total = len(msg_ids)
     fetched = 0
+    matched = 0
+    fetch_errors = 0
+    header_missing = 0
+    filter_misses = 0
 
     # Fetch emails in batches, reconnecting between each to avoid SSL timeouts
     for batch_start in range(0, total, BATCH_SIZE):
@@ -381,6 +389,7 @@ def fetch_emails_imap(
                     # so only the matches are downloaded whole.
                     headers = _fetch_part(conn, msg_id, "(BODY.PEEK[HEADER.FIELDS (FROM SUBJECT)])")
                     if headers is None:
+                        header_missing += 1
                         continue
                     head = email.message_from_bytes(headers)
                     sender = decode_header_value(head.get("From", ""))
@@ -388,10 +397,14 @@ def fetch_emails_imap(
 
                     # Filter: known sender pattern OR flight-like subject keyword
                     if not _matches_flight_filter(sender, subject, sender_patterns):
+                        filter_misses += 1
                         continue
+                    matched += 1
 
                     raw_email = _fetch_part(conn, msg_id, "(RFC822)")
                     if raw_email is None:
+                        fetch_errors += 1
+                        event("imap.fetch", "error", reason="empty_message")
                         continue
                     msg = email.message_from_bytes(raw_email)
                     message_id = msg.get("Message-ID", f"imap-{msg_id.decode()}")
@@ -424,7 +437,11 @@ def fetch_emails_imap(
                         )
                     )
                 except Exception as e:
-                    logger.warning("Error processing email %s: %s", msg_id, e)
+                    fetch_errors += 1
+                    logger.warning("Error processing IMAP message (%s)", type(e).__name__)
+                    event(
+                        "imap.fetch", "error", reason="message_error", error_class=type(e).__name__
+                    )
                 finally:
                     fetched += 1
                     # Every write of the progress is a database commit: report
@@ -438,6 +455,13 @@ def fetch_emails_imap(
         except Exception as e:
             err = f"IMAP connection error: {e}"
             logger.warning(err)
+            event("imap.fetch", "error", reason="connection_error", error_type=type(e).__name__)
             return ImapFetchResult(success=False, emails=[], error=err)
 
+    event("imap.filter", "complete", count=matched)
+    if filter_misses:
+        event("imap.filter", "skipped", count=filter_misses, reason="filter_miss")
+    if header_missing:
+        event("imap.fetch", "skipped", count=header_missing, reason="headers_unavailable")
+    event("imap.fetch", "complete", count=len(messages), errors=fetch_errors)
     return ImapFetchResult(success=True, emails=messages)

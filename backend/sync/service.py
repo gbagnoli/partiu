@@ -75,6 +75,7 @@ class SyncService:
         import email.utils
         from datetime import UTC, datetime
 
+        from ..email_diagnostics import sync_scope
         from ..parsers.email_connector import (
             EmailMessage,
             decode_header_value,
@@ -120,13 +121,14 @@ class SyncService:
             )
 
         # Uploaded on purpose: skip the may-describe-a-flight gate.
-        result = _process_emails(
-            email_messages,
-            user_id=user_id,
-            use_llm=True,
-            skip_dedup=True,
-            llm_needs_flight_signal=False,
-        )
+        with sync_scope("upload", user_id=user_id):
+            result = _process_emails(
+                email_messages,
+                user_id=user_id,
+                use_llm=True,
+                skip_dedup=True,
+                llm_needs_flight_signal=False,
+            )
         return {
             "emails_processed": result["emails_processed"],
             "flights_created": result["flights_created"],
