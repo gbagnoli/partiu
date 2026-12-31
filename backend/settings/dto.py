@@ -88,7 +88,28 @@ class EmailAiPreferenceDTO(BaseModel):
     configured: bool
     consent: bool
     mode: str
+    provider: str | None = None
+    model: str | None = None
+    available: bool = False
+    daily_limit: int
+    calls_today: int
+    input_tokens: int
+    output_tokens: int
+    successes: int
+    failures: int
 
 
 class EmailAiPreferenceUpdateDTO(BaseModel):
     consent: bool
+
+
+class EmailAiTestRequestDTO(BaseModel):
+    confirm_cost: bool
+
+
+class EmailAiTestResultDTO(BaseModel):
+    outcome: str
+    input_tokens: int
+    output_tokens: int
+    calls_today: int
+    daily_limit: int

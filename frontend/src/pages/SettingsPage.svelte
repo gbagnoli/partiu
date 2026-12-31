@@ -2,7 +2,7 @@
   import { onDestroy } from "svelte";
   import { toasts } from "../lib/toastStore";
   import QRCode from "qrcode";
-  import { settingsApi, syncApi, authApi, notificationsApi, sharesApi, emailReviewApi, guestsApi, versionApi, integrationsApi, emailAiSettingsApi, ApiError } from "../api/client";
+  import { settingsApi, syncApi, authApi, notificationsApi, sharesApi, emailReviewApi, guestsApi, versionApi, integrationsApi, ApiError } from "../api/client";
   import type { Settings, SyncStatus, NotifPreferences, TrustedUser, Guest, VersionInfo, IntegrationStatus } from "../api/types";
   import LoadingScreen from "../components/LoadingScreen.svelte";
   import EmptyState from "../components/EmptyState.svelte";
@@ -16,6 +16,7 @@
   import ProfilePanel from "../components/ProfilePanel.svelte";
   import AiSuggestionsSettings from "../components/AiSuggestionsSettings.svelte";
   import ParserSamplesSettings from "../components/ParserSamplesSettings.svelte";
+  import EmailAiSettings from "../components/EmailAiSettings.svelte";
   import { currentUser } from "../lib/authStore";
   import { theme, setTheme } from "../lib/themeStore";
   import { accent, setAccent, ACCENTS, DEFAULT_ACCENT } from "../lib/accentStore";
@@ -144,26 +145,6 @@
   // without it, and nothing interrupts the UI elsewhere.
   let integrations = $state<IntegrationStatus[]>([]);
   let integrationsLoading = $state(true);
-  let emailAiPreference = $state<{ configured: boolean; consent: boolean; mode: string } | null>(null);
-  let savingEmailAiConsent = $state(false);
-  let emailAiPreferenceError = $state(false);
-  emailAiSettingsApi.get().then((value) => (emailAiPreference = value)).catch(() => {
-    emailAiPreferenceError = true;
-  });
-
-  async function setEmailAiConsent(event: Event) {
-    const target = event.currentTarget as HTMLInputElement;
-    const previous = emailAiPreference?.consent ?? false;
-    savingEmailAiConsent = true;
-    try {
-      emailAiPreference = await emailAiSettingsApi.update(target.checked);
-    } catch {
-      target.checked = previous;
-      emailAiPreferenceError = true;
-    } finally {
-      savingEmailAiConsent = false;
-    }
-  }
   if ($currentUser?.is_admin) {
     integrationsApi
       .list()
@@ -1411,24 +1392,7 @@
       </div>
     {/if}
 
-    <!-- Admin: optional integrations -->
-    <div class="settings-section">
-      <div class="settings-section-title">{$t("settings.email_ai_title")}</div>
-      <p style="font-size:0.875rem;color:var(--text-secondary);margin-bottom:var(--space-sm)">
-        {$t("settings.email_ai_desc")}
-      </p>
-      {#if emailAiPreference}
-        <label style="display:flex;align-items:flex-start;gap:var(--space-sm);font-size:0.9rem">
-          <input type="checkbox" checked={emailAiPreference.consent} disabled={!emailAiPreference.configured || savingEmailAiConsent} onchange={setEmailAiConsent} />
-          <span>{$t("settings.email_ai_consent")}</span>
-        </label>
-        {#if !emailAiPreference.configured}
-          <p style="font-size:0.8rem;color:var(--text-secondary);margin-top:var(--space-xs)">{$t("settings.email_ai_unconfigured")}</p>
-        {/if}
-      {:else if emailAiPreferenceError}
-        <p style="font-size:0.8rem;color:var(--danger,#dc2626)">{$t("settings.email_ai_error")}</p>
-      {/if}
-    </div>
+    <EmailAiSettings />
     {#if $currentUser?.is_admin}
       <div class="settings-section">
         <div class="settings-section-title">{$t("settings.integrations")}</div>

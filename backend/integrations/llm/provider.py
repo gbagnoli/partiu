@@ -13,6 +13,8 @@ from ...integrations.ai.client import (
     AiBadAnswerError,
     AiConfig,
     AiNotConfiguredError,
+    AiRateLimitError,
+    AiTimeoutError,
     AiUnreachableError,
     complete_json_with_usage,
 )
@@ -77,6 +79,45 @@ def set_email_ai_consent(user_id: int, consent: bool) -> None:
             VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET consent=excluded.consent,
             updated_at=excluded.updated_at""",
                      (user_id, int(consent), datetime.now(UTC).isoformat()))
+
+
+def email_ai_settings_summary(user_id: int) -> dict:
+    """Safe provider/usage diagnostics; never return endpoints or credentials."""
+    from datetime import UTC, datetime
+
+    from ...database import db_conn
+
+    mode = email_ai_mode()
+    config = email_provider_config()
+    provider = config.provider if config else os.getenv("AI_EMAIL_PROVIDER", "").strip().lower() or None
+    model = config.model if config else os.getenv("AI_EMAIL_MODEL", "").strip() or None
+    if provider is None:
+        from ...config import settings
+
+        if settings.OLLAMA_URL:
+            provider = "ollama"
+            model = settings.OLLAMA_MODEL
+    usage_date = datetime.now(UTC).date().isoformat()
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT calls,input_tokens,output_tokens,successes,failures "
+            "FROM email_ai_daily_usage WHERE user_id=? AND usage_date=?",
+            (user_id, usage_date),
+        ).fetchone()
+    return {
+        "configured": config is not None,
+        "available": config is not None and mode != "disabled",
+        "provider": provider,
+        "model": model,
+        "mode": mode,
+        "consent": email_ai_consent(user_id),
+        "daily_limit": daily_limit(),
+        "calls_today": int(row["calls"]) if row else 0,
+        "input_tokens": int(row["input_tokens"]) if row else 0,
+        "output_tokens": int(row["output_tokens"]) if row else 0,
+        "successes": int(row["successes"]) if row else 0,
+        "failures": int(row["failures"]) if row else 0,
+    }
 
 
 def email_provider_config() -> AiConfig | None:
@@ -178,21 +219,47 @@ def _reserve_request(user_id: int, message_id: str, config: AiConfig, schema: di
 
 
 def _finish_request(user_id: int, message_id: str, outcome: str,
-                    input_tokens: int = 0, output_tokens: int = 0, *, retryable: bool = False) -> None:
+                    input_tokens: int = 0, output_tokens: int = 0, *, retryable: bool = False,
+                    retry_after_seconds: int | None = None) -> None:
     from datetime import UTC, datetime, timedelta
 
     now_dt = datetime.now(UTC)
     today = now_dt.date().isoformat()
     next_retry = None
     if retryable:
-        next_retry = (now_dt + timedelta(minutes=10)).isoformat()
+        delay = 600 if retry_after_seconds is None else max(1, retry_after_seconds)
+        next_retry = (now_dt + timedelta(seconds=min(delay, 86400))).isoformat()
     with db_write() as conn:
         conn.execute("""UPDATE email_ai_requests SET outcome=?, updated_at=?, next_retry_at=?
             WHERE user_id=? AND message_id=?""",
                      (outcome, now_dt.isoformat(), next_retry, user_id, message_id))
         conn.execute("""UPDATE email_ai_daily_usage SET input_tokens=input_tokens+?,
-            output_tokens=output_tokens+? WHERE user_id=? AND usage_date=?""",
-                     (input_tokens, output_tokens, user_id, today))
+            output_tokens=output_tokens+?, successes=successes+?, failures=failures+?
+            WHERE user_id=? AND usage_date=?""",
+                     (input_tokens, output_tokens, int(outcome == "extracted"), int(outcome != "extracted"), user_id, today))
+
+
+def mark_email_ai_result_failed(user_id: int, message_id: str, outcome: str) -> None:
+    """Reclassify a syntactically valid but semantically wrong test answer."""
+    from datetime import UTC, datetime
+
+    today = datetime.now(UTC).date().isoformat()
+    with db_write() as conn:
+        row = conn.execute(
+            "SELECT usage_date,outcome FROM email_ai_requests WHERE user_id=? AND message_id=?",
+            (user_id, message_id),
+        ).fetchone()
+        if not row or row["outcome"] != "extracted":
+            return
+        conn.execute(
+            "UPDATE email_ai_requests SET outcome=?, updated_at=? WHERE user_id=? AND message_id=?",
+            (outcome, datetime.now(UTC).isoformat(), user_id, message_id),
+        )
+        conn.execute(
+            "UPDATE email_ai_daily_usage SET successes=MAX(0,successes-1), failures=failures+1 "
+            "WHERE user_id=? AND usage_date=?",
+            (user_id, row["usage_date"] or today),
+        )
 
 
 def _reserve_retry(user_id: int, message_id: str) -> bool:
@@ -240,7 +307,9 @@ def email_ai_json(user_id: int, message_id: str, *, system: str, user: str,
                                      (user_id, message_id)).fetchone()
         return EmailAiResult("duplicate" if duplicate else "quota_exceeded")
 
-    input_tokens = max(1, (len(system) + len(user)) // 4)
+    # Token totals come only from provider-reported usage. Failed requests and
+    # providers without usage data add zero; do not estimate from characters.
+    input_tokens = 0
     total_input_tokens = 0
     total_output_tokens = 0
     attempts = 0
@@ -276,6 +345,20 @@ def email_ai_json(user_id: int, message_id: str, *, system: str, user: str,
     except AiNotConfiguredError:
         _finish_request(user_id, message_id, "configuration_error", input_tokens, 0)
         return EmailAiResult("configuration_error", input_tokens=input_tokens)
+    except AiTimeoutError:
+        _finish_request(user_id, message_id, "timeout", input_tokens, 0, retryable=True)
+        return EmailAiResult("timeout", retryable=True, input_tokens=input_tokens)
+    except AiRateLimitError as error:
+        _finish_request(
+            user_id,
+            message_id,
+            "rate_limited",
+            input_tokens,
+            0,
+            retryable=True,
+            retry_after_seconds=error.retry_after_seconds,
+        )
+        return EmailAiResult("rate_limited", retryable=True, input_tokens=input_tokens)
     except AiUnreachableError as error:
         text = str(error).lower()
         outcome = "authentication_error" if "key" in text or "auth" in text else (

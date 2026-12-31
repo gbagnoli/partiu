@@ -970,11 +970,35 @@ export const integrationsApi = {
 };
 
 export const emailAiSettingsApi = {
-  get: () => get<{ configured: boolean; consent: boolean; mode: string }>('/api/settings/email-ai'),
-  update: (consent: boolean) => put<{ configured: boolean; consent: boolean; mode: string }>(
+  get: () => get<EmailAiSettings>('/api/settings/email-ai'),
+  update: (consent: boolean) => put<EmailAiSettings>(
     '/api/settings/email-ai', { consent },
   ),
+  test: (confirm_cost: boolean) => post<EmailAiTestResult>('/api/settings/email-ai/test', { confirm_cost }),
 };
+
+export interface EmailAiSettings {
+  configured: boolean;
+  available: boolean;
+  consent: boolean;
+  mode: string;
+  provider: string | null;
+  model: string | null;
+  daily_limit: number;
+  calls_today: number;
+  input_tokens: number;
+  output_tokens: number;
+  successes: number;
+  failures: number;
+}
+
+export interface EmailAiTestResult {
+  outcome: string;
+  input_tokens: number;
+  output_tokens: number;
+  calls_today: number;
+  daily_limit: number;
+}
 
 export const versionApi = {
   get: () => get<VersionInfo>('/api/version'),

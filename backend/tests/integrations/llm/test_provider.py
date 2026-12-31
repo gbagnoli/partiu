@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 from backend.database import db_conn
-from backend.integrations.ai.client import AiBadAnswerError
+from backend.integrations.ai.client import AiBadAnswerError, AiRateLimitError, AiTimeoutError
 from backend.integrations.llm import provider
 
 
@@ -89,3 +89,35 @@ class TestEmailAiJson:
         assert first.outcome == "invalid_response"
         assert second.outcome == "extracted"
         assert call.call_count == 2
+
+    def test_rate_limit_retry_after_is_persisted_without_estimated_tokens(self, auth_client):
+        _consent(1)
+        config = provider.AiConfig("openai-compatible", "mock", "", "http://mock/v1", 90, "")
+        with patch.object(provider, "email_provider_config", return_value=config), patch.object(
+            provider, "complete_json_with_usage", side_effect=AiRateLimitError(73)
+        ):
+            result = provider.email_ai_json(1, "rate-limited", system="long system", user="long input", schema={})
+        assert result.outcome == "rate_limited"
+        with db_conn() as conn:
+            request = conn.execute(
+                "SELECT updated_at,next_retry_at FROM email_ai_requests WHERE user_id=1 AND message_id='rate-limited'"
+            ).fetchone()
+            usage = conn.execute(
+                "SELECT calls,input_tokens,output_tokens,successes,failures FROM email_ai_daily_usage WHERE user_id=1"
+            ).fetchone()
+        from datetime import datetime
+
+        delay = (datetime.fromisoformat(request["next_retry_at"]) - datetime.fromisoformat(request["updated_at"])).total_seconds()
+        assert 72 <= delay <= 74
+        assert tuple(usage) == (1, 0, 0, 0, 1)
+
+    def test_timeout_is_typed_transient_failure_without_estimated_tokens(self, auth_client):
+        _consent(1)
+        config = provider.AiConfig("openai-compatible", "mock", "", "http://mock/v1", 90, "")
+        with patch.object(provider, "email_provider_config", return_value=config), patch.object(
+            provider, "complete_json_with_usage", side_effect=AiTimeoutError("timeout")
+        ):
+            result = provider.email_ai_json(1, "timed-out", system="long system", user="long input", schema={})
+        assert result.outcome == "timeout" and result.retryable
+        summary = provider.email_ai_settings_summary(1)
+        assert summary["input_tokens"] == 0 and summary["failures"] == 1

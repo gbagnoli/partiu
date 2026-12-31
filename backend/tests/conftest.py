@@ -29,6 +29,15 @@ for _var in (
     "AI_SUGGESTIONS_MODEL",
     "OLLAMA_URL",
     "OLLAMA_MODEL",
+    # Email AI has a separate provider block and must never inherit a local
+    # developer .env during tests; tests that need it set the values explicitly.
+    "AI_EMAIL_PROVIDER",
+    "AI_EMAIL_MODEL",
+    "AI_EMAIL_API_KEY",
+    "AI_EMAIL_BASE_URL",
+    "AI_EMAIL_TIMEOUT",
+    "AI_EMAIL_MODE",
+    "AI_EMAIL_USE_SUGGESTIONS_CREDENTIALS",
     # Sign-in through an OpenID Connect provider: off unless a test turns it
     # on (backend/tests/auth/test_api_oidc.py), whatever a developer's .env says.
     "OIDC_ISSUER",
@@ -50,11 +59,13 @@ os.environ["PASSWORD_LOGIN_NETWORKS"] = (
 ROOT = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(ROOT))
 
-# Load dotenv before removing the opt-in so a developer's .env cannot select
-# hosted email parsing in tests. Tests enable providers with synthetic settings.
-import backend.config  # noqa: E402, F401
+# Import config while every provider variable is explicitly empty, so a local
+# .env cannot leak into this suite. Then leave provider/mode absent to preserve
+# the documented legacy OLLAMA_URL behavior in tests that exercise it.
+import backend.config as _config  # noqa: E402
 
 os.environ.pop("AI_EMAIL_PROVIDER", None)
+os.environ.pop("AI_EMAIL_MODE", None)
 
 # Disable rate limiting before route modules are first imported.
 import backend.limiter as _limiter_mod  # noqa: E402

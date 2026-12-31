@@ -54,6 +54,7 @@ export const ACCOUNTS = {
   rentalOther: { username: 'e2e_rental_other', password: 'E2eRentalOther1!' },
   reviewUser: { username: 'e2e_review_user', password: 'E2eReviewUser1!' },
   parserSampleUser: { username: 'e2e_parser_sample_user', password: 'E2eParserSample1!' },
+  emailAiSettingsUser: { username: 'e2e_email_ai_settings_user', password: 'E2eEmailAi1!' },
   welcomeUser: { username: 'e2e_welcome_user', password: 'E2eWelcomeUser1!' },
   rentalOwner: { username: 'e2e_rental_owner', password: 'E2eRentalOwner1!' },
   reschedUser: { username: 'e2e_resched_user', password: 'E2eReschedUser1!' },
