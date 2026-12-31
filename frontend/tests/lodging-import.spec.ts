@@ -289,7 +289,7 @@ test('a Marriott confirmation imports a hotel, stated expense, and stays idempot
   const second = await uploadEml(ctx!, 'marriott-again.eml', eml);
   expect(second.ok()).toBeTruthy();
 
-  const matches = [];
+  const matches: Stay[] = [];
   const trips = (await (await ctx!.get('/api/trips')).json()).trips ?? [];
   for (const trip of trips) {
     matches.push(...(await staysFor(ctx!, trip.id)).filter((s) => s.booking_reference === '70001234'));
