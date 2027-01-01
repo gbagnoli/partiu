@@ -761,6 +761,7 @@ def _process_emails(
     flights_cancelled = 0
     flights_rescheduled = 0
     stays_created = 0
+    stays_existing = 0
     car_rentals_created = 0
     new_flight_ids: list[str] = []
     errors = []
@@ -772,6 +773,14 @@ def _process_emails(
     # a stored flight, a KDE leg or booking. The rest may be bookings nothing
     # could read, and are offered for review (email_review) at the end.
     produced: set[int] = set()
+    processed_counted: set[int] = set()
+
+    def count_processed(email_msg) -> None:
+        nonlocal emails_processed
+        key = id(email_msg)
+        if key not in processed_counted:
+            processed_counted.add(key)
+            emails_processed += 1
     # What each mail produced, for the received-emails list (log_received).
     outcomes: dict[int, Outcome] = {id(m): Outcome() for m in emails}
 
@@ -817,18 +826,28 @@ def _process_emails(
         # processed-email ledger, because a lodging email is often the same
         # email a flight was already read from.
         try:
-            stay_ids = import_lodging_from_email(email_msg, user_id)
+            existing_stay_ids: list[str] = []
+            stay_ids = import_lodging_from_email(
+                email_msg, user_id, existing_ids=existing_stay_ids
+            )
+            recognized_stays = [*stay_ids, *existing_stay_ids]
             step(
                 email_msg,
                 "parse.lodging",
-                "matched" if stay_ids else "skipped",
-                count=len(stay_ids),
-                reason=None if stay_ids else "no_match",
+                "matched" if stay_ids else "duplicate" if existing_stay_ids else "skipped",
+                count=len(recognized_stays),
+                reason="already_processed" if existing_stay_ids and not stay_ids else (
+                    None if recognized_stays else "no_match"
+                ),
             )
             stays_created += len(stay_ids)
+            stays_existing += len(existing_stay_ids)
             oc.stays += len(stay_ids)
-            if stay_ids:
+            oc.existing_stays += len(existing_stay_ids)
+            oc.stay_ids.extend(recognized_stays)
+            if recognized_stays:
                 produced.add(id(email_msg))
+                count_processed(email_msg)
         except Exception as e:  # noqa: BLE001 - never let accommodation stop the sync
             logger.error("User %d: Lodging import error: %s", user_id, e, exc_info=True)
             step(email_msg, "parse.lodging", "error", reason="import_error")
@@ -882,7 +901,7 @@ def _process_emails(
             )
             if bcbp_legs:
                 flights_updated += bcbp_updated
-                emails_processed += 1
+                count_processed(email_msg)
                 produced.add(id(email_msg))
                 oc.updates += bcbp_updated
 
@@ -1050,8 +1069,7 @@ def _process_emails(
                 if llm_tried and llm_ledger:
                     _sync_repository.mark_llm_tried(user_id, email_msg.message_id, PARSER_VERSION)
                 continue
-            if not bcbp_legs:
-                emails_processed += 1
+            count_processed(email_msg)
 
             # Whether a leg was saved for, or matched a flight of, this user:
             # an insert ignored because another account holds the mail's
@@ -1291,6 +1309,7 @@ def _process_emails(
         "flights_cancelled": flights_cancelled,
         "flights_rescheduled": flights_rescheduled,
         "stays_created": stays_created,
+        "stays_existing": stays_existing,
         "car_rentals_created": car_rentals_created,
         "segments_created": segments_created,
         "plan_items_created": plan_items_created,
@@ -1513,6 +1532,8 @@ def _run_email_sync_for_user_inner(user: dict, *, source: str) -> dict:
             "emails_processed": result["emails_processed"],
             "flights_created": result["flights_created"],
             "flights_updated": result["flights_updated"],
+            "stays_created": result["stays_created"],
+            "stays_existing": result.get("stays_existing", 0),
             "grouping": result["grouping"],
             "errors": result["errors"],
         }

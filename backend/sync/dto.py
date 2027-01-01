@@ -30,6 +30,7 @@ class UploadEmlResponseDTO(BaseModel):
     # something — without this the toast reads "nothing found" over an imported
     # hotel booking.
     stays_created: int = 0
+    stays_existing: int = 0
     # Flights an airline's cancellation mail said are off. Reported separately
     # for the same reason as stays: an upload whose only content is a
     # cancellation has changed something real, and "0 flights" would hide it.

@@ -49,6 +49,8 @@ class _Email:
         self.subject = "Reservation confirmed"
         self.message_id = f"<{uuid.uuid4()}@example.com>"
         self.date = datetime.now(UTC)
+        self.pdf_attachments = []
+        self.ics_texts = []
 
 
 def _lodging_email(
@@ -386,6 +388,42 @@ class TestPlatformMailThroughThePipeline:
 
         assert result["stays_created"] == 0
         assert _stays(conn, user_id) == []
+        assert result["stays_existing"] == 0
+        assert result["emails_processed"] == 0
+
+    def test_existing_stay_is_recognized_once_and_links_received_mail(self, conn):
+        from backend.received_emails import received_email_service
+        from backend.sync.pipeline import _process_emails
+
+        user_id = _make_user(conn)
+        original = _lodging_email()
+        _process_emails([original], user_id)
+        (stay,) = _stays(conn, user_id)
+
+        repeated = _lodging_email()
+        repeated.message_id = "<repeat-stay@example.com>"
+        result = _process_emails(
+            [repeated], user_id, skip_dedup=True, log_received=lambda _email: True
+        )
+
+        assert result["stays_created"] == 0
+        assert result["stays_existing"] == 1
+        assert result["emails_processed"] == 1
+        assert len(_stays(conn, user_id)) == 1
+        [received] = received_email_service.list_recent(user_id)
+        assert received["outcome"] == "imported"
+        assert received["detail"] == "existing_stays:1"
+        assert received["trip_id"] == stay["trip_id"]
+        [lodging_step] = [
+            step
+            for step in received["processing_details"]["steps"]
+            if step["stage"] == "parse.lodging"
+        ]
+        assert (lodging_step["status"], lodging_step["reason"], lodging_step["count"]) == (
+            "duplicate",
+            "already_processed",
+            1,
+        )
 
 
 class TestBookingComConfirmation:
@@ -618,7 +656,9 @@ class TestPriceBecomesAnExpense:
         user_id = _make_user(conn)
         email = load_anonymized_fixture("trip_com_hotel_confirmation_anonymized.json")
         import_lodging_from_email(email, user_id)
-        import_lodging_from_email(email, user_id)
+        existing_ids = []
+        assert import_lodging_from_email(email, user_id, existing_ids=existing_ids) == []
+        assert len(existing_ids) == 1
         assert len(self._expenses(conn)) == 1
 
     def test_marriott_price_imports_as_hotel_and_reimport_is_idempotent(self, conn):
