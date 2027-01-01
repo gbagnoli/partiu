@@ -5,9 +5,13 @@ import os
 import subprocess
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[2]
 PROMOTE = ROOT / "scripts" / "promote.sh"
 VERIFY = ROOT / "scripts" / "check-integration-ci.sh"
+PR_WORKFLOW = ROOT / ".github" / "workflows" / "pr.yml"
+BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 SHA = "a" * 40
 DEPLOY = "b" * 40
 OTHER = "c" * 40
@@ -38,6 +42,54 @@ def _record(sha: str = SHA, **updates: str) -> dict[str, str]:
     }
     run.update(updates)
     return run
+
+
+def _git(repo: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=repo, text=True, capture_output=True, check=True
+    )
+    return result.stdout.strip()
+
+
+def _release_repo(tmp_path: Path) -> tuple[Path, str]:
+    bare = tmp_path / "remote.git"
+    work = tmp_path / "work"
+    subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+    subprocess.run(["git", "init", "-b", "integration", str(work)], check=True, capture_output=True)
+    _git(work, "config", "user.name", "Release test")
+    _git(work, "config", "user.email", "release-test@example.invalid")
+    _git(work, "remote", "add", "origin", str(bare))
+
+    (work / "history").write_text("base\n")
+    _git(work, "add", "history")
+    _git(work, "commit", "-m", "base")
+    base = _git(work, "rev-parse", "HEAD")
+    _git(work, "branch", "deploy", base)
+    (work / "history").write_text("integration\n")
+    _git(work, "commit", "-am", "integration")
+    integration_commit = _git(work, "rev-parse", "HEAD")
+    _git(work, "push", "origin", "integration", "deploy")
+    return work, integration_commit
+
+
+def _run_automatic_promotion(work: Path, tmp_path: Path, sha: str) -> subprocess.CompletedProcess[str]:
+    workflow = yaml.load(PR_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+    step = next(
+        step
+        for step in workflow["jobs"]["promote"]["steps"]
+        if step.get("id") == "promote"
+    )
+    output = tmp_path / "github-output"
+    env = os.environ.copy()
+    env.update({"GITHUB_SHA": sha, "GITHUB_OUTPUT": str(output)})
+    return subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        cwd=work,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
 
 
 class TestCheckIntegrationCi:
@@ -96,6 +148,7 @@ esac
         invocations = calls.read_text().splitlines()
         assert any(command.startswith("fetch origin ") for command in invocations)
         assert invocations[-1] == f"push origin {SHA}:refs/heads/deploy"
+        assert not any("--force" in command for command in invocations)
         assert not any(command.startswith(("checkout", "switch")) for command in invocations)
 
     def test_refuses_stale_tip_and_non_descendant_without_push(self, tmp_path: Path):
@@ -186,3 +239,87 @@ esac
     def test_rejects_non_full_sha(self, tmp_path: Path):
         result = _run(PROMOTE, tmp_path, "1234")
         assert result.returncode == 2
+
+
+class TestAutomaticPromotion:
+    def test_promotes_integration_tip_and_sets_publish_output(self, tmp_path: Path):
+        work, integration = _release_repo(tmp_path)
+
+        result = _run_automatic_promotion(work, tmp_path, integration)
+
+        assert result.returncode == 0, result.stderr
+        assert _git(work, "ls-remote", "origin", "refs/heads/deploy").split()[0] == integration
+        assert (tmp_path / "github-output").read_text() == "publish=true\n"
+
+    def test_skips_stale_integration_sha_without_publishing(self, tmp_path: Path):
+        work, integration = _release_repo(tmp_path)
+        (work / "history").write_text("new integration tip\n")
+        _git(work, "commit", "-am", "new integration tip")
+        _git(work, "push", "origin", "integration")
+
+        result = _run_automatic_promotion(work, tmp_path, integration)
+
+        assert result.returncode == 0, result.stderr
+        assert "Skipping stale release" in result.stdout
+        assert _git(work, "ls-remote", "origin", "refs/heads/deploy").split()[0] != integration
+        assert (tmp_path / "github-output").read_text() == "publish=false\n"
+
+    def test_refuses_divergent_deploy_history_without_publishing(self, tmp_path: Path):
+        work, integration = _release_repo(tmp_path)
+        _git(work, "checkout", "deploy")
+        (work / "deploy-only").write_text("divergent deploy\n")
+        _git(work, "add", "deploy-only")
+        _git(work, "commit", "-m", "divergent deploy")
+        _git(work, "push", "origin", "deploy")
+
+        result = _run_automatic_promotion(work, tmp_path, integration)
+
+        assert result.returncode != 0
+        assert "not its ancestor" in result.stderr
+        assert _git(work, "ls-remote", "origin", "refs/heads/deploy").split()[0] != integration
+        assert not (tmp_path / "github-output").exists()
+
+    def test_rerun_when_deploy_already_at_tip_sets_publish_output(self, tmp_path: Path):
+        work, integration = _release_repo(tmp_path)
+        _git(work, "push", "origin", f"{integration}:refs/heads/deploy")
+
+        result = _run_automatic_promotion(work, tmp_path, integration)
+
+        assert result.returncode == 0, result.stderr
+        assert "already deployed" in result.stdout
+        assert (tmp_path / "github-output").read_text() == "publish=true\n"
+
+
+class TestReleaseWorkflowGuards:
+    def test_promote_requires_all_ci_and_only_runs_for_integration_push(self):
+        workflow = yaml.load(PR_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+        promote = workflow["jobs"]["promote"]
+
+        assert set(promote["needs"]) == {"backend", "frontend", "docker", "e2e"}
+        assert "github.event_name == 'push'" in promote["if"]
+        assert "github.repository == 'gbagnoli/partiu'" in promote["if"]
+        assert "github.ref == 'refs/heads/integration'" in promote["if"]
+        assert promote["permissions"]["contents"] == "write"
+
+    def test_publish_calls_reusable_workflow_and_build_guards_deploy_and_tags(self):
+        pr = yaml.load(PR_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+        publish = pr["jobs"]["publish"]
+        assert publish["needs"] == ["promote"]
+        assert publish["uses"] == "./.github/workflows/build.yml"
+        assert publish["with"]["promoted"] == "true"
+        assert "needs.promote.outputs.publish == 'true'" in publish["if"]
+
+        build = yaml.load(BUILD_WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+        steps = build["jobs"]["build-and-push"]["steps"]
+        deploy_check = next(
+            step for step in steps if step.get("name", "").startswith("Ensure this is still the deploy")
+        )
+        assert "refs/heads/deploy" in deploy_check["run"]
+        metadata = next(step for step in steps if step.get("id") == "meta")
+        tags = metadata["with"]["tags"].splitlines()
+        assert tags == [
+            "type=raw,value=calendar-subscriptions",
+            "type=sha,format=long",
+            "type=raw,value=latest",
+        ]
+        assert all("enable=" not in tag for tag in tags)

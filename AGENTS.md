@@ -4,7 +4,7 @@ Guidance for AI coding agents (Claude Code, Codex, Cursor, …) working in this 
 
 ## Fork and release workflow
 
-This repository keeps `main` as a pristine mirror of upstream. Make upstream work on `feat/*` or `fix/*` branches from `main`, and local deployment work on `fork/*` branches from `integration`. The integration branch carries deploy ancestry and is the only branch promoted to `deploy`. Never commit directly to `deploy`. Promote an integration tip only through `scripts/promote.sh` after CI succeeds. Update the branch inventory in [FORK.md](FORK.md) as feature and fix branches land, change, or retire. See that runbook for migration checks and recovery guidance.
+This repository keeps `main` as a pristine mirror of upstream. Make upstream work on `feat/*` or `fix/*` branches from `main`, and local deployment work on `fork/*` branches from `integration`. The integration branch carries deploy ancestry and is the only branch promoted to `deploy`. Never commit directly to `deploy`. Successful backend, frontend, Docker, and E2E checks in the same workflow run for the exact current integration tip trigger an automatic fast-forward promotion and reusable image publish workflow. A manual push to `deploy` uses `scripts/check-integration-ci.sh` to validate completed CI. Keep `scripts/promote.sh FULL_SHA` for manual recovery after successful CI. Update the branch inventory in [FORK.md](FORK.md) as feature and fix branches land, change, or retire. See that runbook for migration checks and recovery guidance.
 
 ## Development rules
 
