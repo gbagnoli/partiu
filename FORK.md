@@ -23,6 +23,7 @@ Keep the inventory below current as branches land, are replaced, or are retired.
 | `feat/tablecheck-reservations` | TableCheck restaurant confirmations as booked planner items | Uses a native reader and existing planner items. It does not depend on KDE or add a schema migration. |
 | `feat/trip-banner-images` | Upload covers, search Unsplash, and save selected images locally with attribution | Adds `trips.image_credit`. The deployment lineage uses `0059_trip_image_credit`. Do not replay an older migration that adds the same column. |
 | `fix/overnight-flight-dates` | Overnight flight date and stay-gap corrections | Depends on airport-local date handling and stay coverage. No schema migration. |
+| `fix/visited-countries-year-test` | Pin a completed train journey to a fixed year so the year filter test also passes on January 1 | Test-only fix based on `main` at commit `184c163`. No schema change. |
 
 The calendar branch is the base of several local deploy changes. The integration history also contains email AI, diagnostics, parser samples, structured booking review, Marriott, trip covers, TableCheck, EasyJet, and overnight flight fixes. Keep dependencies in their existing merge ancestry when reconciling upstream changes.
 
