@@ -208,6 +208,22 @@ describe('TripsListPage', () => {
   });
 
   describe('the review count', () => {
+    it('reports planner bookings imported from an .eml instead of showing the empty result', async () => {
+      mockUploadEml.mockResolvedValue({ flights_created: 0, flights_updated: 0, stays_created: 0, bookings_created: 2, flights_cancelled: 0 });
+      const { container } = render(TripsListPage);
+      await waitFor(() => expect(container.querySelector('#sync-status-bar')).toBeInTheDocument());
+
+      const input = container.querySelector('input[type=file]') as HTMLInputElement;
+      const file = new File(['synthetic restaurant confirmation'], 'restaurant.eml', { type: 'message/rfc822' });
+      Object.defineProperty(input, 'files', { value: [file] });
+      await fireEvent.change(input);
+
+      await waitFor(() => expect(mockToastsShow).toHaveBeenCalledWith(
+        'trips.eml_bookings', 'success',
+      ));
+      expect(mockToastsShow).not.toHaveBeenCalledWith('trips.eml_none_found', 'info');
+    });
+
     it('is read again after an .eml upload, even one that imported nothing', async () => {
       mockUploadEml.mockResolvedValue({ flights_created: 0, flights_updated: 0 });
       const { container } = render(TripsListPage);

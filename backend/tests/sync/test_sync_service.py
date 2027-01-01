@@ -155,6 +155,24 @@ class TestImportEmlFiles:
         assert result["emails_processed"] == 0
         assert result["flights_created"] == 0
 
+    def test_reports_planner_bookings_from_uploaded_eml(self, test_db):
+        from backend.sync.service import SyncService
+
+        service = SyncService()
+        user_id = _seed_user(test_db)
+        pipeline_result = {
+            "emails_processed": 0,
+            "flights_created": 0,
+            "flights_updated": 0,
+            "stays_created": 0,
+            "flights_cancelled": 0,
+            "car_rentals_created": 0,
+            "plan_items_created": 2,
+        }
+        with patch("backend.sync.pipeline._process_emails", return_value=pipeline_result):
+            result = service.import_eml_files([("booking.eml", self._MINIMAL_EML)], user_id)
+        assert result["bookings_created"] == 2
+
     def test_raises_parse_error_on_bad_email(self, test_db):
         from backend.sync.service import EmlParseError, SyncService
 

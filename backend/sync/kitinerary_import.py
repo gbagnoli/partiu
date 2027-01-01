@@ -312,13 +312,25 @@ def _existing_item(user_id: int, booking: dict) -> bool:
     return row is not None
 
 
-def import_kitinerary_bookings(email_msg, user_id: int) -> list[str]:
+def import_kitinerary_bookings(
+    email_msg,
+    user_id: int,
+    tablecheck_bookings: list[dict] | None = None,
+) -> list[str]:
     """Add the email's event, restaurant and attraction bookings to the planner
     of the trip covering their day. Never creates a trip. Returns item ids."""
     from ..planner.service import planner_service
 
+    # TableCheck confirmations have a native reader. If it recognizes one,
+    # use its structured result and do not also ask KDE to read the same mail.
+    if tablecheck_bookings is None:
+        from ..parsers.tablecheck import extract_tablecheck_bookings
+
+        tablecheck_bookings = extract_tablecheck_bookings(email_msg)
+    bookings = tablecheck_bookings or extract_kitinerary_bookings(email_msg)
+
     created: list[str] = []
-    for booking in extract_kitinerary_bookings(email_msg):
+    for booking in bookings:
         try:
             if _existing_item(user_id, booking):
                 continue

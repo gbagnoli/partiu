@@ -106,6 +106,7 @@
   "trips.eml_uploading": "Importing…",
   "trips.eml_result": "{created} flight(s) added, {updated} updated",
   "trips.eml_stays": "{count} stay(s) added",
+  "trips.eml_bookings": "{count} restaurant or event booking(s) added to planner",
   "trips.eml_cancelled": "{count} flight(s) cancelled",
   "trips.eml_none_found": "No flights or stays found in the uploaded file(s)",
   "trips.eml_error": "Upload failed: {error}",

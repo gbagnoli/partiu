@@ -134,6 +134,7 @@ class SyncService:
             "stays_created": result["stays_created"],
             "flights_cancelled": result["flights_cancelled"],
             "car_rentals_created": result["car_rentals_created"],
+            "bookings_created": result["plan_items_created"],
         }
 
 

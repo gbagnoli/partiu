@@ -33,6 +33,7 @@ from ..parsers.engine import (
 from ..parsers.gds_eticket import extract_gds_eticket
 from ..parsers.kitinerary import extract_kitinerary_flights
 from ..parsers.schema_org import extract_flight_reservations
+from ..parsers.tablecheck import extract_tablecheck_bookings
 from ..parsers.validation import reject_reason, validate_flights
 from ..received_emails import Outcome, received_email_service
 from ..utils import calc_duration_minutes, calc_flight_status, dt_to_iso, now_iso
@@ -747,6 +748,17 @@ def _process_emails(
     # What each mail produced, for the received-emails list (log_received).
     outcomes: dict[int, Outcome] = {id(m): Outcome() for m in emails}
 
+    # Restaurant confirmations do not describe flights. Cache their structured
+    # parse to keep them out of the flight AI fallback and reuse it below.
+    tablecheck_bookings: dict[int, list[dict]] = {}
+    for email_msg in emails:
+        try:
+            bookings = extract_tablecheck_bookings(email_msg)
+        except Exception as e:  # noqa: BLE001 - optional parser must not stop sync
+            logger.warning("User %d: TableCheck parse error: %s", user_id, e)
+            bookings = []
+        tablecheck_bookings[id(email_msg)] = bookings
+
     for email_msg in emails:
         oc = outcomes[id(email_msg)]
         # --- Accommodation, from schema.org markup only -------------------
@@ -889,6 +901,7 @@ def _process_emails(
             if (
                 not flights_data
                 and _use_llm
+                and not tablecheck_bookings.get(id(email_msg))
                 and (
                     not llm_needs_flight_signal
                     or may_describe_a_flight(email_msg.subject, email_msg.body)
@@ -1055,7 +1068,11 @@ def _process_emails(
     for importer in (import_kitinerary_ground_legs, import_kitinerary_bookings):
         for email_msg in emails:
             try:
-                n = len(importer(email_msg, user_id))
+                if importer is import_kitinerary_bookings:
+                    native_bookings = tablecheck_bookings[id(email_msg)]
+                    n = len(importer(email_msg, user_id, tablecheck_bookings=native_bookings))
+                else:
+                    n = len(importer(email_msg, user_id))
             except Exception as e:  # noqa: BLE001 - never let one email stop the sync
                 logger.error("User %d: KItinerary import error: %s", user_id, e, exc_info=True)
                 continue
@@ -1080,6 +1097,10 @@ def _process_emails(
                 close_review_if_imported(email_msg, user_id)
             except Exception as e:  # noqa: BLE001 - never let the review list stop the sync
                 logger.error("User %d: email review error: %s", user_id, e, exc_info=True)
+            continue
+        if tablecheck_bookings.get(id(email_msg)):
+            # A recognized restaurant confirmation with no matching trip is
+            # intentionally left unimported, but is not a failed flight mail.
             continue
         try:
             offered = consider_for_review(email_msg, user_id)
@@ -1221,6 +1242,9 @@ def run_email_sync_for_user(user: dict) -> dict:
         # reader is sender-gated, so downloading these is safe: it still returns
         # nothing for anything that is not a rental template it knows.
         sender_patterns.extend(CAR_RENTAL_SENDER_PATTERNS)
+        # TableCheck restaurant confirmations often have no flight words in
+        # their subject, so fetch them for the structured booking reader.
+        sender_patterns.append(r"no-reply@tablecheck\.com(?:>|$)")
 
         logger.info(
             "User %d: Fetching emails since %s from %s", user_id, since_date, imap["gmail_address"]
