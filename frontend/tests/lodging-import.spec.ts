@@ -286,8 +286,10 @@ test('a Marriott confirmation imports a hotel, stated expense, and stays idempot
   const eml = readFileSync(resolve(process.cwd(), '../backend/tests/fixtures/marriott_anonymized.eml'));
   const first = await uploadEml(ctx!, 'marriott.eml', eml);
   expect(first.ok()).toBeTruthy();
+  expect(await first.json()).toMatchObject({ emails_processed: 1, stays_created: 1, stays_existing: 0 });
   const second = await uploadEml(ctx!, 'marriott-again.eml', eml);
   expect(second.ok()).toBeTruthy();
+  expect(await second.json()).toMatchObject({ emails_processed: 1, stays_created: 0, stays_existing: 1 });
 
   const matches: Stay[] = [];
   const trips = (await (await ctx!.get('/api/trips')).json()).trips ?? [];

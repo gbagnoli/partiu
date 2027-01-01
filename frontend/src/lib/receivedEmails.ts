@@ -28,14 +28,16 @@ export function legsOf(detail: string | null): string {
 export function importedParts(detail: string | null): {
   flights: string[];
   stays: number;
+  existingStays: number;
   rentals: number;
   updates: number;
   others: number;
 } {
-  const out = { flights: [] as string[], stays: 0, rentals: 0, updates: 0, others: 0 };
+  const out = { flights: [] as string[], stays: 0, existingStays: 0, rentals: 0, updates: 0, others: 0 };
   for (const part of (detail ?? '').split(', ').filter(Boolean)) {
-    const m = part.match(/^(stays|rentals|updates|others):(\d+)$/);
-    if (m) out[m[1] as 'stays' | 'rentals' | 'updates' | 'others'] = Number(m[2]);
+    const m = part.match(/^(stays|existing_stays|rentals|updates|others):(\d+)$/);
+    if (m?.[1] === 'existing_stays') out.existingStays = Number(m[2]);
+    else if (m) out[m[1] as 'stays' | 'rentals' | 'updates' | 'others'] = Number(m[2]);
     else out.flights.push(part);
   }
   return out;
@@ -59,11 +61,42 @@ export function explain(item: ReceivedEmail): Explained {
     const parts = importedParts(item.detail);
     const tripHref = item.trip_id ? `#/trips/${item.trip_id}` : null;
     const action = tripHref ? 'received.open_trip' : null;
+    if (parts.flights.length && parts.existingStays) {
+      return {
+        tone: 'ok',
+        key: 'received.imported_flights_existing_stays',
+        values: {
+          flights: parts.flights.join(', '),
+          added: String(parts.stays),
+          count: String(parts.existingStays),
+        },
+        href: tripHref,
+        actionKey: action,
+      };
+    }
     if (parts.flights.length) {
       return {
         tone: 'ok',
         key: 'received.imported_flights',
         values: { flights: parts.flights.join(', ') },
+        href: tripHref,
+        actionKey: action,
+      };
+    }
+    if (parts.existingStays && parts.stays) {
+      return {
+        tone: 'ok',
+        key: 'received.imported_stays_mixed',
+        values: { added: String(parts.stays), existing: String(parts.existingStays) },
+        href: tripHref,
+        actionKey: action,
+      };
+    }
+    if (parts.existingStays) {
+      return {
+        tone: 'ok',
+        key: 'received.existing_stays',
+        values: { count: String(parts.existingStays) },
         href: tripHref,
         actionKey: action,
       };

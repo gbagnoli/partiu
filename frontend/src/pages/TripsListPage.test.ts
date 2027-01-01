@@ -130,6 +130,51 @@ describe('TripsListPage', () => {
     });
   });
 
+  it('reports an already imported stay instead of saying the upload found nothing', async () => {
+    mockUploadEml.mockResolvedValue({
+      emails_processed: 1,
+      flights_created: 0,
+      flights_updated: 0,
+      stays_created: 0,
+      stays_existing: 1,
+      flights_cancelled: 0,
+    });
+    const { container } = render(TripsListPage);
+    await waitFor(() => expect(container.querySelector('input[type="file"]')).not.toBeNull());
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', {
+      value: [new File(['x'], 'stay.eml', { type: 'message/rfc822' })],
+    });
+    await fireEvent.change(input);
+    await waitFor(() =>
+      expect(mockToastsShow).toHaveBeenCalledWith('trips.eml_stays_existing', 'success'),
+    );
+  });
+
+  it('includes existing stays alongside new flights and stays in the upload notice', async () => {
+    mockUploadEml.mockResolvedValue({
+      emails_processed: 1,
+      flights_created: 1,
+      flights_updated: 0,
+      stays_created: 1,
+      stays_existing: 2,
+      flights_cancelled: 0,
+    });
+    const { container } = render(TripsListPage);
+    await waitFor(() => expect(container.querySelector('input[type="file"]')).not.toBeNull());
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', {
+      value: [new File(['x'], 'mixed.eml', { type: 'message/rfc822' })],
+    });
+    await fireEvent.change(input);
+    await waitFor(() =>
+      expect(mockToastsShow).toHaveBeenCalledWith(
+        'trips.eml_result · trips.eml_stays · trips.eml_stays_existing',
+        'success',
+      ),
+    );
+  });
+
   it('shows empty state when no active trips', async () => {
     mockList.mockResolvedValue({ trips: [] });
     const { container } = render(TripsListPage);

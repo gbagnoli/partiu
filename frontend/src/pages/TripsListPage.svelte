@@ -146,8 +146,9 @@
     try {
       const result = await syncApi.uploadEml(files);
       const stays = result.stays_created ?? 0;
+      const existingStays = result.stays_existing ?? 0;
       const cancelled = result.flights_cancelled ?? 0;
-      if (result.flights_created === 0 && result.flights_updated === 0 && stays === 0 && cancelled === 0) {
+      if (result.flights_created === 0 && result.flights_updated === 0 && stays === 0 && existingStays === 0 && cancelled === 0) {
         toasts.show($t("trips.eml_none_found"), "info");
       } else {
         // Accommodation is reported alongside the flights rather than instead
@@ -159,6 +160,7 @@
           parts.push($t("trips.eml_result", { values: { created: result.flights_created, updated: result.flights_updated } }));
         }
         if (stays > 0) parts.push($t("trips.eml_stays", { values: { count: stays } }));
+        if (existingStays > 0) parts.push($t("trips.eml_stays_existing", { values: { count: existingStays } }));
         // A cancellation mail creates nothing and updates nothing, so without
         // its own clause an upload that correctly struck a flight off would
         // report "nothing found".

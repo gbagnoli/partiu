@@ -34,6 +34,8 @@ class Outcome:
     new_flight_ids: list[str] = field(default_factory=list)
     updates: int = 0  # flights updated, enriched, cancelled, rescheduled
     stays: int = 0
+    existing_stays: int = 0
+    stay_ids: list[str] = field(default_factory=list)
     rentals: int = 0
     others: int = 0  # KDE ground legs and planner bookings
     dropped: list[str] = field(default_factory=list)  # "LA4519 FLN→ARN: missing ..."
@@ -44,7 +46,9 @@ class Outcome:
 
     @property
     def produced(self) -> bool:
-        return bool(self.flights or self.updates or self.stays or self.rentals or self.others)
+        return bool(
+            self.flights or self.updates or self.stays or self.existing_stays or self.rentals or self.others
+        )
 
     def summary(self) -> tuple[str, str | None, str | None]:
         """(outcome, reason, detail) as stored."""
@@ -54,6 +58,8 @@ class Outcome:
             parts = list(self.flights)
             if self.stays:
                 parts.append(f"stays:{self.stays}")
+            if self.existing_stays:
+                parts.append(f"existing_stays:{self.existing_stays}")
             if self.rentals:
                 parts.append(f"rentals:{self.rentals}")
             if self.updates and not self.flights:
@@ -90,7 +96,7 @@ class ReceivedEmailService:
                 outcome=status,
                 reason=reason,
                 detail=(detail or "")[:500] or None,
-                trip_id=_trip_of(outcome.new_flight_ids),
+                trip_id=_trip_of(outcome.new_flight_ids, outcome.stay_ids, user_id),
             )
         except Exception as e:  # noqa: BLE001
             logger.error("User %d: could not record received email: %s", user_id, e)
@@ -131,17 +137,31 @@ class ReceivedEmailService:
         return None
 
 
-def _trip_of(flight_ids: list[str]) -> str | None:
-    if not flight_ids:
+def _trip_of(flight_ids: list[str], stay_ids: list[str], user_id: int) -> str | None:
+    if not flight_ids and not stay_ids:
         return None
     from ..database import db_conn
 
+    clauses = []
+    params: list = []
+    if flight_ids:
+        marks = ",".join("?" for _ in flight_ids)
+        clauses.append(f"SELECT f.trip_id FROM flights f WHERE f.user_id = ? AND f.id IN ({marks})")
+        params.extend([user_id, *flight_ids])
+    if stay_ids:
+        marks = ",".join("?" for _ in stay_ids)
+        clauses.append(
+            f"SELECT s.trip_id FROM trip_stays s JOIN trips t ON t.id = s.trip_id "
+            f"WHERE t.user_id = ? AND s.id IN ({marks})"
+        )
+        params.extend([user_id, *stay_ids])
     with db_conn() as conn:
-        row = conn.execute(
-            "SELECT trip_id FROM flights WHERE id = ? AND trip_id IS NOT NULL",
-            (flight_ids[0],),
-        ).fetchone()
-    return row["trip_id"] if row else None
+        rows = conn.execute(
+            "SELECT DISTINCT trip_id FROM (" + " UNION ALL ".join(clauses) + ") "
+            "WHERE trip_id IS NOT NULL",
+            params,
+        ).fetchall()
+    return rows[0]["trip_id"] if len(rows) == 1 else None
 
 
 received_email_service = ReceivedEmailService()

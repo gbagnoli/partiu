@@ -363,7 +363,9 @@ def _place_existing(user_id: int, existing, stay: dict) -> None:
     logger.info("User %d: placed stay '%s' on the map", user_id, stored.place.name[:40])
 
 
-def import_lodging_from_email(email_msg, user_id: int) -> list[str]:
+def import_lodging_from_email(
+    email_msg, user_id: int, *, existing_ids: list[str] | None = None
+) -> list[str]:
     """Create stays for every lodging reservation this email declares.
 
     Returns the ids created — empty for the overwhelming majority of mail, which
@@ -392,6 +394,8 @@ def import_lodging_from_email(email_msg, user_id: int) -> list[str]:
         try:
             existing = _find_existing_stay(user_id, stay)
             if existing:
+                if existing_ids is not None:
+                    existing_ids.append(existing["id"])
                 logger.debug("Lodging import: '%s' already imported", stay["name"][:40])
                 if existing["price_amount"] is None:
                     _record_price(user_id, existing["id"], existing["trip_id"], stay)

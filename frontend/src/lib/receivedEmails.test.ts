@@ -33,9 +33,17 @@ describe('importedParts', () => {
     expect(importedParts('LA1 FLN→GRU, stays:1, rentals:2')).toEqual({
       flights: ['LA1 FLN→GRU'],
       stays: 1,
+      existingStays: 0,
       rentals: 2,
       updates: 0,
       others: 0,
+    });
+  });
+
+  it('reads an existing stay counter', () => {
+    expect(importedParts('LA1 FLN→GRU, existing_stays:2')).toMatchObject({
+      flights: ['LA1 FLN→GRU'],
+      existingStays: 2,
     });
   });
 });
@@ -56,6 +64,43 @@ describe('explain', () => {
     expect(explain(item({ outcome: 'imported', reason: null, detail: 'stays:1' })).key).toBe(
       'received.imported_other',
     );
+  });
+
+  it('an existing stay is reported and links to its trip', () => {
+    expect(
+      explain(item({ outcome: 'imported', reason: null, detail: 'existing_stays:1', trip_id: 't1' })),
+    ).toMatchObject({
+      key: 'received.existing_stays',
+      values: { count: '1' },
+      href: '#/trips/t1',
+      actionKey: 'received.open_trip',
+    });
+  });
+
+  it('keeps imported flights and existing stay counts in a mixed result', () => {
+    expect(
+      explain(
+        item({
+          outcome: 'imported',
+          reason: null,
+          detail: 'LA1 FLN→GRU, stays:1, existing_stays:2',
+          trip_id: 't1',
+        }),
+      ),
+    ).toMatchObject({
+      key: 'received.imported_flights_existing_stays',
+      values: { flights: 'LA1 FLN→GRU', added: '1', count: '2' },
+      href: '#/trips/t1',
+    });
+  });
+
+  it('keeps new and existing stay counts when the message has no flights', () => {
+    expect(
+      explain(item({ outcome: 'imported', reason: null, detail: 'stays:1, existing_stays:2' })),
+    ).toMatchObject({
+      key: 'received.imported_stays_mixed',
+      values: { added: '1', existing: '2' },
+    });
   });
 
   it('missing data names the legs', () => {
