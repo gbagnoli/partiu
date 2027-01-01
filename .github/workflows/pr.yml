@@ -159,3 +159,63 @@ jobs:
           docker logs partiu_ci
           docker inspect partiu_ci --format='{{.State.Running}}' | grep true
           docker stop partiu_ci
+
+  promote:
+    name: Promote integration to deploy
+    runs-on: ubuntu-latest
+    needs: [backend, frontend, docker, e2e]
+    if: >-
+      github.event_name == 'push' && github.repository == 'gbagnoli/partiu' &&
+      github.ref == 'refs/heads/integration'
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.promote.outputs.publish }}
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Promote current integration tip
+        id: promote
+        shell: bash
+        run: |
+          git fetch origin refs/heads/integration:refs/remotes/origin/integration refs/heads/deploy:refs/remotes/origin/deploy
+          integration_tip="$(git rev-parse refs/remotes/origin/integration)"
+          deploy_tip="$(git rev-parse refs/remotes/origin/deploy)"
+
+          if [ "$integration_tip" != "$GITHUB_SHA" ]; then
+            echo "Skipping stale release $GITHUB_SHA; current integration tip is $integration_tip"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [ "$deploy_tip" = "$GITHUB_SHA" ]; then
+            echo "Commit $GITHUB_SHA is already deployed"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! git merge-base --is-ancestor "$deploy_tip" "$GITHUB_SHA"; then
+            echo "Cannot promote $GITHUB_SHA; current deploy tip $deploy_tip is not its ancestor" >&2
+            exit 1
+          fi
+
+          git push origin "$GITHUB_SHA:refs/heads/deploy"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish promoted Docker image
+    needs: [promote]
+    if: >-
+      needs.promote.result == 'success' && needs.promote.outputs.publish == 'true' &&
+      github.event_name == 'push' && github.repository == 'gbagnoli/partiu' &&
+      github.ref == 'refs/heads/integration'
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build.yml
+    with:
+      promoted: true

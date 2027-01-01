@@ -4,6 +4,13 @@ on:
   push:
     branches:
       - deploy
+  workflow_call:
+    inputs:
+      promoted:
+        description: The caller has successfully promoted the current integration commit.
+        required: false
+        type: boolean
+        default: false
 
 env:
   REGISTRY: ghcr.io
@@ -13,6 +20,11 @@ env:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    if: >-
+      github.repository == 'gbagnoli/partiu' &&
+      github.event_name == 'push' &&
+      ((github.ref == 'refs/heads/deploy' && inputs.promoted != true) ||
+      (github.ref == 'refs/heads/integration' && inputs.promoted == true))
     concurrency:
       group: deploy-image-publish
       cancel-in-progress: false
@@ -25,7 +37,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Require passing integration CI
+      - name: Require passing integration CI for manual deploy pushes
+        if: github.ref == 'refs/heads/deploy' && inputs.promoted != true
         run: scripts/check-integration-ci.sh "$GITHUB_SHA"
         env:
           GH_TOKEN: ${{ github.token }}
@@ -51,9 +64,9 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=calendar-subscriptions,enable=${{ github.ref == 'refs/heads/deploy' }}
-            type=sha,format=long,enable=${{ github.ref == 'refs/heads/deploy' }}
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/deploy' }}
+            type=raw,value=calendar-subscriptions
+            type=sha,format=long
+            type=raw,value=latest
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
