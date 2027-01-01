@@ -281,11 +281,16 @@ class TestVisitedCountries:
 
         user_id = seed_user(test_db)
         trip_id = seed_trip(test_db, user_id)
-        _train(test_db, trip_id, user_id)
+        _train(
+            test_db,
+            trip_id,
+            user_id,
+            departure_datetime="2025-11-20T08:00:00+00:00",
+            arrival_datetime="2025-11-20T14:00:00+00:00",
+        )
 
-        this_year = datetime.now(UTC).year
-        assert StatsService().compute_stats(user_id, this_year).visited_countries == ["NO", "SE"]
-        assert StatsService().compute_stats(user_id, 1999).visited_countries == []
+        assert StatsService().compute_stats(user_id, 2025).visited_countries == ["NO", "SE"]
+        assert StatsService().compute_stats(user_id, 2024).visited_countries == []
 
 
 class TestBackfill:
