@@ -888,6 +888,43 @@ class TestReviewCandidates:
             result = _process_emails([email()], user_id)
         assert result["review_candidates"] == 1
 
+    def test_tablecheck_confirmation_skips_flight_ai_and_email_review(self, test_db):
+        from backend.sync.pipeline import _process_emails
+        from backend.tests.email_review.helpers import make_user
+
+        user_id = make_user(test_db)
+        message = _make_email_msg(
+            message_id="<tablecheck-confirmation@test>",
+            subject="Reservation booked at Cafe Example",
+            body="Reservation accepted. You have successfully booked your reservation.",
+        )
+        booking = {
+            "title": "Cafe Example", "date": "2026-03-13", "time": "19:30",
+            "place_name": "Cafe Example", "lat": None, "lon": None, "notes": None,
+        }
+        with (
+            patch("backend.sync.pipeline.extract_tablecheck_bookings", return_value=[booking]),
+            patch("backend.sync.pipeline.match_rule_to_email", return_value=None),
+            patch("backend.sync.pipeline.extract_gds_eticket", return_value=[]),
+            patch("backend.sync.pipeline.extract_flight_reservations", return_value=[]),
+            patch("backend.sync.pipeline.extract_kitinerary_flights", return_value=[]),
+            patch("backend.sync.pipeline.auto_group_flights", return_value={}),
+            patch("backend.sync.pipeline._process_bcbp_email", return_value=(0, 0)),
+            patch("backend.integrations.llm.parser.llm_available", return_value=True),
+            patch("backend.integrations.llm.parser.llm_extract_flights") as flight_ai,
+            patch.object(email_review_service, "process_after_native_readers") as review_ai,
+            patch("backend.sync.pipeline.consider_for_review") as review_candidate,
+        ):
+            result = _process_emails(
+                [message], user_id, use_llm=True, llm_needs_flight_signal=False
+            )
+
+        assert result["plan_items_created"] == 0
+        assert result["review_candidates"] == 0
+        flight_ai.assert_not_called()
+        review_ai.assert_not_called()
+        review_candidate.assert_not_called()
+
     def test_structured_review_runs_only_incrementally_for_flight_signals(self, test_db):
         from backend.sync.pipeline import _process_emails
         from backend.tests.email_review.helpers import make_user

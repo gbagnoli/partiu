@@ -36,6 +36,7 @@ from ..parsers.engine import (
 from ..parsers.gds_eticket import extract_gds_eticket
 from ..parsers.kitinerary import extract_kitinerary_flights
 from ..parsers.schema_org import extract_flight_reservations
+from ..parsers.tablecheck import extract_tablecheck_bookings
 from ..parsers.validation import reject_reason, validate_flights
 from ..received_emails import Outcome, received_email_service
 from ..utils import calc_duration_minutes, calc_flight_status, dt_to_iso, now_iso
@@ -774,6 +775,24 @@ def _process_emails(
     # What each mail produced, for the received-emails list (log_received).
     outcomes: dict[int, Outcome] = {id(m): Outcome() for m in emails}
 
+    # Restaurant confirmations do not describe flights. Cache their structured
+    # parse to keep them out of the flight AI fallback and reuse it below.
+    tablecheck_bookings: dict[int, list[dict]] = {}
+    for email_msg in emails:
+        try:
+            bookings = extract_tablecheck_bookings(email_msg)
+        except Exception as e:  # noqa: BLE001 - optional parser must not stop sync
+            logger.warning("User %d: TableCheck parse error: %s", user_id, e)
+            bookings = []
+        tablecheck_bookings[id(email_msg)] = bookings
+        step(
+            email_msg,
+            "parse.tablecheck",
+            "matched" if bookings else "skipped",
+            count=len(bookings),
+            reason=None if bookings else "no_match",
+        )
+
     for email_msg in emails:
         oc = outcomes[id(email_msg)]
         step(
@@ -977,6 +996,8 @@ def _process_emails(
             if not flights_data:
                 if not _use_llm:
                     step(email_msg, "parse.ai", "skipped", reason="ai_unavailable")
+                elif tablecheck_bookings.get(id(email_msg)):
+                    step(email_msg, "parse.ai", "skipped", reason="tablecheck_booking")
                 elif llm_needs_flight_signal and not may_describe_a_flight(
                     email_msg.subject, email_msg.body
                 ):
@@ -1162,7 +1183,11 @@ def _process_emails(
     for importer in (import_kitinerary_ground_legs, import_kitinerary_bookings):
         for email_msg in emails:
             try:
-                n = len(importer(email_msg, user_id))
+                if importer is import_kitinerary_bookings:
+                    native_bookings = tablecheck_bookings[id(email_msg)]
+                    n = len(importer(email_msg, user_id, tablecheck_bookings=native_bookings))
+                else:
+                    n = len(importer(email_msg, user_id))
             except Exception as e:  # noqa: BLE001 - never let one email stop the sync
                 logger.error("User %d: KItinerary import error: %s", user_id, e, exc_info=True)
                 continue
@@ -1187,6 +1212,10 @@ def _process_emails(
                 close_review_if_imported(email_msg, user_id)
             except Exception as e:  # noqa: BLE001 - never let the review list stop the sync
                 logger.error("User %d: email review error: %s", user_id, e, exc_info=True)
+            continue
+        if tablecheck_bookings.get(id(email_msg)):
+            # A recognized restaurant confirmation with no matching trip is
+            # intentionally left unimported, but is not a failed flight mail.
             continue
         # This archive is separate from the AI fallback and the review queue:
         # only an opt-in traveller's unsupported, booking-shaped mail is kept.
@@ -1252,6 +1281,7 @@ def _process_emails(
         flights_updated=flights_updated,
         stays_created=stays_created,
         car_rentals_created=car_rentals_created,
+        plan_items_created=plan_items_created,
         errors=len(errors),
     )
     return {
@@ -1394,6 +1424,9 @@ def _run_email_sync_for_user_inner(user: dict, *, source: str) -> dict:
         # Marriott confirmations have no schema.org markup and may have no
         # flight words in their subject, so let the stay reader see them.
         sender_patterns.append(r"@res-marriott\.com(?:>|$)")
+        # TableCheck restaurant confirmations often have no flight words in
+        # their subject, so fetch them for the structured booking reader.
+        sender_patterns.append(r"no-reply@tablecheck\.com(?:>|$)")
 
         logger.info(
             "User %d: Fetching emails since %s from %s", user_id, since_date, imap["gmail_address"]

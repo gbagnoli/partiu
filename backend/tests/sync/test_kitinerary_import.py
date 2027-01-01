@@ -225,6 +225,37 @@ class TestBookings:
         (item,) = _rows(test_db, "SELECT trip_id FROM trip_plan_items WHERE id = ?", item_id)
         assert item["trip_id"] == weekend
 
+    def test_tablecheck_booking_is_imported_only_into_a_covering_trip(self, test_db):
+        from backend.parsers.email_connector import EmailMessage
+
+        user_id = _user(test_db)
+        trip_id = _trip(test_db, user_id, "Restaurant weekend", start="2026-03-01", end="2026-03-31")
+        mail = EmailMessage("<tablecheck@x>", "no-reply@tablecheck.com", "Reservation", "", None)
+        booking = {**self.BOOKING, "title": "Cafe Example", "date": "2026-03-13", "time": "19:30"}
+
+        (item_id,) = kitinerary_import.import_kitinerary_bookings(
+            mail, user_id, tablecheck_bookings=[booking]
+        )
+        (item,) = _rows(test_db, "SELECT trip_id, title, time, status FROM trip_plan_items WHERE id = ?", item_id)
+        assert (item["trip_id"], item["title"], item["time"], item["status"]) == (
+            trip_id, "Cafe Example", "19:30", "booked"
+        )
+        assert kitinerary_import.import_kitinerary_bookings(
+            mail, user_id, tablecheck_bookings=[booking]
+        ) == []
+        assert len(_rows(test_db, "SELECT id FROM trip_plan_items")) == 1
+
+    def test_tablecheck_booking_without_a_covering_trip_is_skipped(self, test_db):
+        from backend.parsers.email_connector import EmailMessage
+
+        user_id = _user(test_db)
+        mail = EmailMessage("<tablecheck-no-trip@x>", "no-reply@tablecheck.com", "Reservation", "", None)
+        booking = {**self.BOOKING, "title": "Cafe Example", "date": "2026-03-13", "time": "19:30"}
+        assert kitinerary_import.import_kitinerary_bookings(
+            mail, user_id, tablecheck_bookings=[booking]
+        ) == []
+        assert _rows(test_db, "SELECT id FROM trips") == []
+
 
 class TestThroughTheSyncPipeline:
     def test_a_train_and_a_concert_in_one_sync(self, test_db):

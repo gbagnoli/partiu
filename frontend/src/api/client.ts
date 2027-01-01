@@ -416,7 +416,7 @@ export const syncApi = {
   status: () => get<SyncStatus>('/api/sync/status'),
   now: () => post<null>('/api/sync/now'),
   fullSync: () => post<null>('/api/sync/full-sync'),
-  uploadEml: async (files: File[]): Promise<{ emails_processed: number; flights_created: number; flights_updated: number; stays_created: number; flights_cancelled: number }> => {
+  uploadEml: async (files: File[]): Promise<{ emails_processed: number; flights_created: number; flights_updated: number; stays_created: number; bookings_created?: number; flights_cancelled: number }> => {
     const form = new FormData();
     for (const f of files) form.append('files', f);
     const res = await fetch('/api/sync/upload-eml', { method: 'POST', body: form, credentials: 'include' });

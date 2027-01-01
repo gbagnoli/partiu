@@ -37,3 +37,5 @@ class UploadEmlResponseDTO(BaseModel):
     # Hired vehicles read from a rental vendor's confirmation. Reported
     # separately for the same reason as the two above.
     car_rentals_created: int = 0
+    # Planner bookings imported from an uploaded email.
+    bookings_created: int = 0
