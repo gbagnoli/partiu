@@ -2,6 +2,10 @@
 
 Guidance for AI coding agents (Claude Code, Codex, Cursor, …) working in this repository: the rules, the architecture, and the reasons behind decisions that are easy to undo by accident. `CLAUDE.md` imports this file. The `README.md` is for people — what Partiu does, how to host it, how to contribute — and stays short; the detail belongs here.
 
+## Fork and release workflow
+
+This repository keeps `main` as a pristine mirror of upstream. Make upstream work on `feat/*` or `fix/*` branches from `main`, and local deployment work on `fork/*` branches from `integration`. The integration branch carries deploy ancestry and is the only branch promoted to `deploy`. Never commit directly to `deploy`. Promote an integration tip only through `scripts/promote.sh` after CI succeeds. Update the branch inventory in [FORK.md](FORK.md) as feature and fix branches land, change, or retire. See that runbook for migration checks and recovery guidance.
+
 ## Development rules
 
 - **After every new feature**, update both `README.md` and `AGENTS.md`. The README gets at most a short, user-facing bullet in its Features list (what someone can now do, no implementation detail, no rationale); `AGENTS.md` gets the full note — what was built, where it lives, and why it is shaped that way. When in doubt, the detail goes here, not in the README.
