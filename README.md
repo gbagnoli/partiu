@@ -405,6 +405,8 @@ Run any of them with `uv run python -m backend.tools.<name> --help`.
 
 ## Contributing
 
+Fork maintainers can follow the [fork and release runbook](FORK.md) for branch, migration, and deployment guidance.
+
 Contributions are welcome! Here are the most impactful ways to help:
 
 ### Add support for a new airline

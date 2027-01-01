@@ -4,9 +4,11 @@ on:
   push:
     branches:
       - main
+      - integration
   pull_request:
     branches:
       - main
+      - integration
 
 jobs:
   backend:
@@ -33,7 +35,13 @@ jobs:
       - name: Run backend tests
         run: uv run pytest backend/tests/ -v --cov=backend --cov-report=xml --cov-fail-under=70
 
+      # Keep schema lineage and both supported upgrade paths as a named,
+      # blocking check in addition to the full backend suite.
+      - name: Validate Alembic migrations
+        run: uv run pytest backend/tests/test_fork_migrations.py -v -n 0
+
       - name: Upload coverage to Codecov
+        if: github.ref_name != 'integration' && github.base_ref != 'integration'
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -68,6 +76,10 @@ jobs:
 
       - name: Vitest unit tests
         run: npm test
+        working-directory: frontend
+
+      - name: Production build
+        run: npm run build
         working-directory: frontend
 
   e2e:
