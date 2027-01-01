@@ -901,7 +901,7 @@ class TestReviewCandidates:
             "place_name": "Cafe Example", "lat": None, "lon": None, "notes": None,
         }
         with (
-            patch("backend.sync.pipeline.extract_tablecheck_bookings", return_value=[booking]),
+            patch("backend.sync.pipeline.extract_native_planner_bookings", return_value=("tablecheck", [booking])),
             patch("backend.sync.pipeline.match_rule_to_email", return_value=None),
             patch("backend.sync.pipeline.extract_gds_eticket", return_value=[]),
             patch("backend.sync.pipeline.extract_flight_reservations", return_value=[]),
