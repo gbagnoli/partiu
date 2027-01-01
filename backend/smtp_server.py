@@ -81,7 +81,9 @@ class _FlightEmailHandler:
 
         try:
             raw_msg = email_lib.message_from_bytes(envelope.content)
-            _process_raw_message(raw_msg, envelope.mail_from, user_id=user_id)
+            _process_raw_message(
+                raw_msg, envelope.mail_from, user_id=user_id, raw_eml=envelope.content
+            )
         except Exception as e:
             logger.error(
                 "SMTP: error processing message from %s: %s", envelope.mail_from, e, exc_info=True
@@ -160,7 +162,9 @@ def _extract_original_sender(raw_msg) -> str | None:
     return None
 
 
-def _process_raw_message(raw_msg, sender_address: str, user_id: int | None = None):
+def _process_raw_message(
+    raw_msg, sender_address: str, user_id: int | None = None, raw_eml: bytes | None = None
+):
     """Convert a raw email.message.Message to an EmailMessage and run it through the pipeline."""
     from .parsers.email_connector import EmailMessage, get_email_body_and_html
     from .sync.pipeline import process_inbound_email
@@ -208,6 +212,7 @@ def _process_raw_message(raw_msg, sender_address: str, user_id: int | None = Non
         date=date,
         html_body=html_body,
         pdf_attachments=pdf_attachments,
+        raw_eml=raw_eml,
         ics_texts=ics_texts,
     )
 

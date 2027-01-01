@@ -4,7 +4,7 @@ import re
 from datetime import date as date_type
 from email.utils import getaddresses
 
-from .engine import candidate_senders, candidate_subjects, parse_flight_date
+from .engine import _decoded_text_parts, candidate_senders, candidate_subjects, parse_flight_date
 from .schema_org import DEFAULT_CHECK_IN_TIME, DEFAULT_CHECK_OUT_TIME
 from .shared import html_to_text, parse_money
 
@@ -18,8 +18,9 @@ _SUBJECT_NAME_RE = re.compile(
     r"Reservation Confirmation\s*#\s*\d{8}\s+for\s+(.+?)\s*$", re.IGNORECASE
 )
 _BODY_CANCEL_RE = re.compile(r"\bthis reservation (?:has been|was) (?:cancelled|canceled)\b", re.I)
-_DATE_RE = re.compile(r"[A-Za-z]{3,9},?\s+[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}", re.I)
+_DATE_RE = re.compile(r"(?:[A-Za-z]{3,9},?\s+)?[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}", re.I)
 _CLOCK_RE = re.compile(r"\b(\d{1,2}):(\d{2})\s*(AM|PM)\b", re.I)
+_CHECK_LABEL_RE = re.compile(r"\bCheck\s*[-–—]?\s*(In|Out)\b\s*:?\s*(.*)$", re.I)
 _PHONE_RE = re.compile(r"^\+?[\d\s().-]{7,}$")
 _GUEST_RE = re.compile(r"\b(\d+)\s+Adults?\b", re.I)
 
@@ -32,7 +33,7 @@ def is_marriott_sender(sender: str) -> bool:
 def _lines(text: str) -> list[str]:
     lines = []
     for raw in (text or "").splitlines():
-        line = raw.strip()
+        line = raw.replace("\u00a0", " ").replace("\u2011", "-").replace("\u2010", "-").strip()
         line = re.sub(r"^(?:>\s*)+", "", line).strip()
         line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
         line = re.sub(r"^\[Address\]\s*", "", line, flags=re.I)
@@ -42,12 +43,24 @@ def _lines(text: str) -> list[str]:
 
 
 def _date_time(lines: list[str], label: str, default: str) -> str | None:
-    i = next((i for i, line in enumerate(lines) if line.casefold().rstrip(":") == label.casefold()), -1)
-    if i < 0:
+    wanted = label.split("-")[-1].casefold()
+    i = -1
+    first = None
+    for index, line in enumerate(lines):
+        candidate = _CHECK_LABEL_RE.match(line)
+        if candidate and candidate[1].casefold() == wanted:
+            i, first = index, candidate
+            break
+    if first is None:
         return None
-    # HTML and plain-text renderings can put the clock on a separate line or
-    # beside the date.
-    window = " ".join(lines[i : i + 4])
+    # Keep each label's values in its own section. Marriott puts the date and
+    # clock on separate lines in some messages and inline in others.
+    section = [first[2]] if first[2] else []
+    for line in lines[i + 1 : i + 4]:
+        if _CHECK_LABEL_RE.match(line):
+            break
+        section.append(line)
+    window = " ".join(section)
     match = _DATE_RE.search(window)
     if not match:
         return None
@@ -108,13 +121,29 @@ def extract_marriott_stays(email_msg) -> list[dict]:
     confirmation = next((_CONFIRM_RE.search(s) for s in subjects if _CONFIRM_RE.search(s)), None)
     if not confirmation:
         return []
+    texts = []
     html_body = getattr(email_msg, "html_body", None)
-    text = html_to_text(html_body) if html_body else (getattr(email_msg, "body", "") or "")
-    if _BODY_CANCEL_RE.search(text):
+    if html_body:
+        texts.append(html_to_text(html_body))
+    if getattr(email_msg, "body", None):
+        texts.append(email_msg.body)
+    raw = getattr(email_msg, "raw_eml", None)
+    if isinstance(raw, bytes):
+        texts.extend(_decoded_text_parts(raw))
+    texts = list(dict.fromkeys(t for t in texts if t))
+    if any(_BODY_CANCEL_RE.search(text) for text in texts):
         return []
-    lines = _lines(text)
-    check_in = _date_time(lines, "Check-In", DEFAULT_CHECK_IN_TIME)
-    check_out = _date_time(lines, "Check-Out", DEFAULT_CHECK_OUT_TIME)
+    # Prefer the first complete rendering, so a placeholder HTML alternative
+    # cannot mask complete plain text and two alternatives cannot duplicate it.
+    complete = None
+    for text in texts:
+        candidate_lines = _lines(text)
+        candidate_in = _date_time(candidate_lines, "Check-In", DEFAULT_CHECK_IN_TIME)
+        candidate_out = _date_time(candidate_lines, "Check-Out", DEFAULT_CHECK_OUT_TIME)
+        if candidate_in and candidate_out:
+            complete = (candidate_lines, candidate_in, candidate_out)
+            break
+    lines, check_in, check_out = complete if complete else ([], None, None)
     name, address, phone = _property_details(lines)
     if not name:
         match = next((_SUBJECT_NAME_RE.search(s) for s in subjects if _SUBJECT_NAME_RE.search(s)), None)

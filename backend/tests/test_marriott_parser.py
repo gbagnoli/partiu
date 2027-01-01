@@ -1,10 +1,12 @@
 """Marriott reservation confirmation parser tests use fictional mail fixtures."""
 
+from email.message import EmailMessage
 from types import SimpleNamespace
 
 import pytest
 from conftest import load_eml_as_email_message
 
+from backend.parsers.email_connector import get_email_body_and_html
 from backend.parsers.marriott import extract_marriott_stays
 
 _VALID_BODY = """\
@@ -139,3 +141,52 @@ class TestMarriottGates:
 
     def test_unrelated_confirmation_subject_is_ignored(self):
         assert extract_marriott_stays(_email("Your Marriott account statement")) == []
+
+    def test_inline_dates_and_nonbreaking_label_hyphen(self):
+        email = _email("Reservation Confirmation #87654321 for Sample Hotel")
+        email.body = _VALID_BODY.replace(
+            "Check-In\nSun, Feb 14, 2027\n03:00 PM",
+            "Check‑In: Sun, Feb 14, 2027 03:00 PM",
+        ).replace("Check-Out\nMon, Feb 15, 2027\n12:00 PM", "Check-Out: Feb 15, 2027 12:00 PM")
+        (stay,) = extract_marriott_stays(email)
+        assert stay["check_in_datetime"] == "2027-02-14T15:00"
+        assert stay["check_out_datetime"] == "2027-02-15T12:00"
+
+    def test_multipart_plain_complete_details_are_used_once(self):
+        msg = EmailMessage()
+        msg["From"] = "reservations@res-marriott.com"
+        msg["Subject"] = "Reservation Confirmation #87654321 for Multipart Test Hotel"
+        plain = _VALID_BODY.replace("Sun, Feb 14, 2027", "Feb 14, 2027")
+        msg.set_content(plain)
+        msg.add_alternative("<html><body>Your reservation details are loading.</body></html>", subtype="html")
+        decoded_body, decoded_html, _, _ = get_email_body_and_html(msg)
+        parsed = SimpleNamespace(
+            sender="reservations@res-marriott.com",
+            subject="Reservation Confirmation #87654321 for Multipart Test Hotel",
+            body=decoded_body,
+            html_body=decoded_html,
+            raw_eml=msg.as_bytes(),
+        )
+        stays = extract_marriott_stays(parsed)
+        assert len(stays) == 1
+        assert stays[0]["check_in_datetime"] == "2027-02-14T15:00"
+        assert stays[0]["check_out_datetime"] == "2027-02-15T12:00"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            _VALID_BODY.replace("Sun, Feb 14, 2027", "Sun, Feb 30, 2027"),
+            _VALID_BODY.replace("Check-In\nSun, Feb 14, 2027\n03:00 PM\n", "Check-In\n"),
+        ],
+    )
+    def test_invalid_or_missing_check_in_is_not_imported(self, body):
+        email = _email("Reservation Confirmation #87654321 for Sample Hotel")
+        email.body = body
+        assert extract_marriott_stays(email) == []
+
+    def test_check_in_does_not_borrow_check_out_clock(self):
+        email = _email("Reservation Confirmation #87654321 for Sample Hotel")
+        email.body = _VALID_BODY.replace("Sun, Feb 14, 2027\n03:00 PM", "Sun, Feb 14, 2027")
+        (stay,) = extract_marriott_stays(email)
+        assert stay["check_in_datetime"] == "2027-02-14T14:00"
+        assert stay["check_out_datetime"] == "2027-02-15T12:00"
