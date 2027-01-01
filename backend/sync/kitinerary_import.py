@@ -315,19 +315,19 @@ def _existing_item(user_id: int, booking: dict) -> bool:
 def import_kitinerary_bookings(
     email_msg,
     user_id: int,
-    tablecheck_bookings: list[dict] | None = None,
+    native_bookings: list[dict] | None = None,
 ) -> list[str]:
     """Add the email's event, restaurant and attraction bookings to the planner
     of the trip covering their day. Never creates a trip. Returns item ids."""
     from ..planner.service import planner_service
 
-    # TableCheck confirmations have a native reader. If it recognizes one,
-    # use its structured result and do not also ask KDE to read the same mail.
-    if tablecheck_bookings is None:
-        from ..parsers.tablecheck import extract_tablecheck_bookings
+    # Native provider confirmations take precedence. If the caller did not
+    # pass its cached result, inspect the supported native readers once here.
+    if native_bookings is None:
+        from ..parsers.planner_bookings import extract_native_planner_bookings
 
-        tablecheck_bookings = extract_tablecheck_bookings(email_msg)
-    bookings = tablecheck_bookings or extract_kitinerary_bookings(email_msg)
+        _provider, native_bookings = extract_native_planner_bookings(email_msg)
+    bookings = native_bookings or extract_kitinerary_bookings(email_msg)
 
     created: list[str] = []
     for booking in bookings:

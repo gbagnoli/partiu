@@ -111,6 +111,45 @@ class TestParserVersionRescan:
         assert state is not None and state.parser_version == PARSER_VERSION
         conn.close()
 
+    @pytest.mark.parametrize(
+        "sender,subject,body",
+        [
+            (
+                "reservations@opentable.com",
+                "Your reservation confirmation for Example Restaurant",
+                "Reservation confirmed",
+            ),
+            (
+                "orders@ticketweb.com",
+                "Confirmed - you're going to Example Quartet!",
+                "ALL SALES ARE FINAL.",
+            ),
+        ],
+        ids=("opentable", "ticketweb"),
+    )
+    def test_native_planner_sender_patterns_reach_imap_filter(
+        self, test_db, monkeypatch, sender, subject, body
+    ):
+        from backend.parsers.email_connector import _matches_flight_filter
+        from backend.sync.pipeline import run_email_sync_for_user
+
+        conn = _user(test_db)
+        message = EmailMessage(
+            "<native-planner@example.test>", sender, subject, body, datetime.now(UTC)
+        )
+        calls = []
+
+        def fetch(**kwargs):
+            calls.append(kwargs)
+            return ImapFetchResult(success=True, emails=[message], error=None)
+
+        monkeypatch.setattr("backend.sync.pipeline.fetch_emails_imap", fetch)
+        run_email_sync_for_user(_creds())
+
+        assert calls
+        assert _matches_flight_filter(sender, subject, calls[0]["sender_patterns"])
+        conn.close()
+
     def test_an_incremental_sync_looks_back_one_day(self, test_db, fake_imap):
         from backend.sync.pipeline import run_email_sync_for_user
 

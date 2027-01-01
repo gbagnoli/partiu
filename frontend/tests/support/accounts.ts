@@ -48,6 +48,7 @@ export const ACCOUNTS = {
   forwardUser: { username: 'e2e_forward_user', password: 'E2eForwardUser1!' },
   easyjetUser: { username: 'e2e_easyjet_user', password: 'E2eEasyjetUser1!' },
   kitUser: { username: 'e2e_kit_user', password: 'E2eKitUser1!' },
+  plannerConfirmationsUser: { username: 'e2e_planner_confirmations_user', password: 'E2ePlannerConfirmations1!' },
   lodgingUser: { username: 'e2e_lodging_user', password: 'E2eLodgingUser1!' },
   planOwner: { username: 'e2e_plan_owner', password: 'E2ePlanOwner1!' },
   todayUser: { username: 'e2e_today_user', password: 'E2eTodayUser1!' },

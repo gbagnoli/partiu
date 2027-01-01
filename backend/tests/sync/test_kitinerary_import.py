@@ -234,14 +234,14 @@ class TestBookings:
         booking = {**self.BOOKING, "title": "Cafe Example", "date": "2026-03-13", "time": "19:30"}
 
         (item_id,) = kitinerary_import.import_kitinerary_bookings(
-            mail, user_id, tablecheck_bookings=[booking]
+            mail, user_id, native_bookings=[booking]
         )
         (item,) = _rows(test_db, "SELECT trip_id, title, time, status FROM trip_plan_items WHERE id = ?", item_id)
         assert (item["trip_id"], item["title"], item["time"], item["status"]) == (
             trip_id, "Cafe Example", "19:30", "booked"
         )
         assert kitinerary_import.import_kitinerary_bookings(
-            mail, user_id, tablecheck_bookings=[booking]
+            mail, user_id, native_bookings=[booking]
         ) == []
         assert len(_rows(test_db, "SELECT id FROM trip_plan_items")) == 1
 
@@ -252,7 +252,7 @@ class TestBookings:
         mail = EmailMessage("<tablecheck-no-trip@x>", "no-reply@tablecheck.com", "Reservation", "", None)
         booking = {**self.BOOKING, "title": "Cafe Example", "date": "2026-03-13", "time": "19:30"}
         assert kitinerary_import.import_kitinerary_bookings(
-            mail, user_id, tablecheck_bookings=[booking]
+            mail, user_id, native_bookings=[booking]
         ) == []
         assert _rows(test_db, "SELECT id FROM trips") == []
 

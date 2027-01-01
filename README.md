@@ -33,7 +33,7 @@ Want to try it before self-hosting? A public demo is available at:
 - Many more airlines and booking sites out of the box, through [KDE Itinerary](https://apps.kde.org/itinerary/)'s extractor bundled in the Docker image:
   - **train, bus and ferry tickets** become transport legs — on the trip they belong to, or a new trip of their own
   - **event, restaurant and attraction tickets** become "booked" items in the planner of the trip covering that day (they never create a trip)
-  - TableCheck restaurant confirmations are imported directly, including forwarded confirmations, and appear as booked planner items on the matching trip
+  - TableCheck and OpenTable restaurant confirmations, plus TicketWeb concert order confirmations, are imported directly (including forwarded mail) as booked planner items on the matching trip
   - hotel and car-rental bookings from senders Partiu has no reader for become stays and rentals
 - Schedule changes update the flights you already have and show the previous times; cancellation emails mark flights as cancelled (never deleted)
 - Boarding-pass emails (Lufthansa, LATAM) fill in seat, gate and terminal on the flight you already have
