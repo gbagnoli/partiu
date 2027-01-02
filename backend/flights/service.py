@@ -150,6 +150,11 @@ class FlightService:
         if existing is None:
             raise FlightError("Flight not found", 404)
 
+        target_trip_id = body_fields.get("trip_id")
+        if target_trip_id is not None and target_trip_id != existing.trip_id:
+            if not TripRepository().trip_owned_exists(target_trip_id, user_id):
+                raise FlightError("Trip not found or access denied", 403)
+
         if body_fields.get("flight_number") is not None and not validate_flight_number(
             body_fields["flight_number"]
         ):

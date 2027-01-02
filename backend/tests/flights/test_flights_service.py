@@ -189,6 +189,22 @@ class TestUpdateFlight:
             service.update_flight("nonexistent", user_id, {"seat": "12A"})
         assert exc_info.value.status_code == 404
 
+    def test_update_rejects_trip_not_owned(self, test_db):
+        from backend.flights.errors import FlightError
+        from backend.flights.service import FlightService
+
+        service = FlightService()
+        owner_id = _seed_user(test_db)
+        other_id = _seed_user(test_db)
+        foreign_trip_id = _seed_trip(test_db, owner_id)
+        flight_id = service.create_flight(other_id, _create_body())
+
+        with pytest.raises(FlightError) as exc_info:
+            service.update_flight(flight_id, other_id, {"trip_id": foreign_trip_id})
+
+        assert exc_info.value.status_code == 403
+        assert service.get_flight(flight_id, other_id).trip_id is None
+
     def test_update_no_changes_is_noop(self, test_db):
         from backend.flights.service import FlightService
 
