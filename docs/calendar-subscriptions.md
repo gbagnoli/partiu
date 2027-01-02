@@ -8,7 +8,9 @@ In Partiu, open **Settings → Calendar subscriptions** and create a subscriptio
 
 These are the defaults for new subscriptions. The change keeps the same subscription URL. Existing subscriptions retain their selected filters, so an existing stay selection no longer includes a property banner unless **Hotel stay banner (all-day)** is enabled. Existing feeds do not gain the new default **Trip banner (all-day)** automatically.
 
-Copy the generated URL when it is displayed. Partiu shows the full URL once because its random token grants access to the feed. Store it as carefully as a password; anyone who has it can read the feed. User-authored subscription names and trip, activity, and location names may contain sensitive details and can appear in the feed.
+Partiu shows the full URL once when you create a subscription or regenerate it because its random token grants access to the feed. Store it as carefully as a password. Anyone who has it can read the feed. User-authored subscription names and trip, activity, and location names may contain sensitive details and can appear in the feed.
+
+Each subscription has **Copy HTTPS URL** and **Copy Webcal URL** buttons beside **Edit**. After dismissing the URL display or reloading the page, click either Copy button and paste a saved link from this Partiu host. Press the desired Copy button again to copy that format. Partiu converts the link in your browser. Check that you pasted the right link, as Partiu can’t verify which subscription it belongs to or whether it’s still active. Use HTTPS when possible because Webcal transport depends on the calendar client. On HTTP-only Partiu deployments, the regular link is labeled HTTP.
 
 Paste the URL into your calendar app using its option to subscribe to a calendar from a URL. Choose **subscribe**, not import/upload, so the client can refresh the feed. Menu labels can vary by version:
 
@@ -16,8 +18,9 @@ Paste the URL into your calendar app using its option to subscribe to a calendar
 - **Apple Calendar on Mac:** choose **File → New Calendar Subscription**, enter the URL, then subscribe. See [Apple’s subscription instructions](https://support.apple.com/guide/calendar/share-calendars-icl32362/mac).
 - **Outlook on the web:** choose **Add calendar → Subscribe from web**, enter the URL, and import/save the subscription. See [Microsoft’s instructions](https://support.microsoft.com/en-us/outlook/import-or-subscribe-to-a-calendar-in-outlook-com-or-outlook-on-the-web).
 - **Thunderbird:** create a new calendar, choose **On the Network**, enter the URL as the location, find calendars, and subscribe. See [Mozilla’s instructions](https://support.mozilla.org/en-US/kb/creating-new-calendars).
+- **GNOME Calendar:** choose **Manage Calendars → Add Calendar → Add Remote Calendar**, paste the HTTPS URL, then press **Ctrl+R** to sync.
 
-Clients control when they refresh, so changes may not appear immediately. Google Calendar in particular refreshes subscribed URL calendars on its own schedule. Partiu does not send calendar update notifications. If the URL is lost, it cannot be displayed again. Regenerate its token in Settings, then add the new URL to your calendar app.
+Clients control when they refresh, so changes may not appear immediately. Google Calendar in particular refreshes subscribed URL calendars on its own schedule. Partiu does not send calendar update notifications. If the URL is lost, it cannot be displayed again. Choose **More actions → Regenerate URL** to invalidate both URL formats and get new links, then replace the URL in each calendar client.
 
 ## What the feed contains
 
@@ -27,6 +30,6 @@ The feed includes the selected kinds of reservations and dated planner activitie
 
 A subscription URL is a bearer secret: possession is sufficient to read its feed, without signing in. Every refresh checks the subscription owner’s current trip ownership and accepted collaborator shares. If access to an individual trip is lost, that trip's events are removed while the URL remains valid. In a wider feed, only the events for trips whose access was lost are removed. If access is restored, the same subscription URL includes the trip again. No notifications are sent when events change or when access changes.
 
-You can rotate a token or revoke a subscription from its settings. Rotation invalidates the old URL, so update the URL in each calendar client. Revocation also invalidates it. Calendar clients may retain previously downloaded events or cached feed data. Remove the subscription from each client if you no longer want to see its events. Refresh timing and retained copies are controlled by the client.
+Choose **More actions → Regenerate URL** or **More actions → Revoke** to manage a subscription. Both actions ask for confirmation. The prompt names the subscription and warns that both links will stop working. Regeneration creates a new token. Revocation disables the subscription. Calendar clients may retain previously downloaded events or cached feed data. Remove the subscription from each client if you no longer want to see its events. Refresh timing and retained copies are controlled by the client.
 
 Use HTTPS for the subscription URL. Hosted calendar services such as Google Calendar need to be able to reach it over the internet; a desktop calendar that can reach your private server can use its private URL. A reverse proxy must forward `/api/calendar-feeds/` without requiring SSO or cookies. There is no background refresh scheduler in Partiu; calendar providers fetch the URL on their own schedules. Treat proxy and application access logs as sensitive: redact subscription tokens and feed paths, and avoid sharing full URLs in diagnostics.
