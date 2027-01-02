@@ -13,15 +13,14 @@ from .mappers import row_to_trip
 
 def touch_flight_trips(
     conn: sqlite3.Connection,
-    user_id: int,
     now: str,
     old_trip_id: str | None,
     new_trip_id: str | None = None,
 ) -> None:
-    """Advance overview revisions for the owned trips affected by a flight."""
+    """Advance overview revisions for the trips affected by a flight."""
     conn.execute(
-        "UPDATE trips SET updated_at = ? WHERE user_id = ? AND id IN (?, ?)",
-        (now, user_id, old_trip_id, new_trip_id),
+        "UPDATE trips SET updated_at = ? WHERE id IN (?, ?)",
+        (now, old_trip_id, new_trip_id),
     )
 
 
@@ -746,7 +745,7 @@ class TripRepository:
                 (trip_id, now, flight_id, user_id),
             )
             if cursor.rowcount:
-                touch_flight_trips(conn, user_id, now, previous["trip_id"], trip_id)
+                touch_flight_trips(conn, now, previous["trip_id"], trip_id)
 
     def unassign_flight(self, flight_id: str, trip_id: str, user_id: int, now: str) -> None:
         with db_write() as conn:
@@ -755,7 +754,7 @@ class TripRepository:
                 (now, flight_id, trip_id, user_id),
             )
             if cursor.rowcount:
-                touch_flight_trips(conn, user_id, now, trip_id)
+                touch_flight_trips(conn, now, trip_id)
 
     # -- Destination city resolution (for the image feature) ------------------
 
