@@ -215,6 +215,111 @@ class TestSubscriptionCalendar:
             2026, 3, 29, 10, 30, tzinfo=UTC
         )
 
+    def test_stop_evidence_revision_survives_move_and_delete(self, test_db):
+        from unittest.mock import patch
+
+        from backend.database import db_write
+        from backend.planner.repository import PlannerRepository
+
+        user = seed_user(test_db)
+        trip_id = seed_trip(test_db, user)
+        other_trip_id = seed_trip(test_db, user)
+        with db_write() as conn:
+            conn.execute(
+                "UPDATE trips SET created_at='2026-01-01T00:00:00+00:00', updated_at='2026-01-01T00:00:00+00:00' WHERE id IN (?, ?)",
+                (trip_id, other_trip_id),
+            )
+            conn.execute(
+                """INSERT INTO trip_plan_items
+                   (id, trip_id, date, time, title, status, created_at, updated_at)
+                   VALUES ('revision-item', ?, '2026-03-29', '03:30', 'Activity', 'booked',
+                           '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')""",
+                (trip_id,),
+            )
+
+        planner = PlannerRepository()
+        with patch("backend.planner.repository.now_iso", return_value="2026-02-01T00:00:00+00:00"):
+            planner.create_stop(
+                "revision-stop",
+                trip_id,
+                user,
+                {
+                    "name": "Paris",
+                    "lat": 48.8566,
+                    "lon": 2.3522,
+                    "start_date": "2026-03-29",
+                    "end_date": "2026-03-29",
+                },
+            )
+
+        def activity_event():
+            trip = TripRepository().get_by_id(trip_id)
+            with patch(
+                "backend.airports.timezone.get_timezone_for_coords",
+                return_value="Europe/Paris",
+            ):
+                with db_conn() as conn:
+                    text = IcalService().render_calendar(conn, [trip], "Trip", {"booked_items"})
+            return next(
+                event
+                for event in Calendar.from_ical(text).walk("VEVENT")
+                if str(event["UID"]) == "revision-item@partiu"
+            )
+
+        initial = activity_event()
+        assert initial.decoded("DTSTART") == datetime(2026, 3, 29, 1, 30, tzinfo=UTC)
+
+        # A notes-only write must not advance the trip revision.
+        with patch("backend.planner.repository.now_iso", return_value="2026-02-15T00:00:00+00:00"):
+            planner.update_stop("revision-stop", trip_id, {"notes": "Updated note"})
+        trip = TripRepository().get_by_id(trip_id)
+        assert trip is not None
+        assert trip.updated_at == "2026-01-01T00:00:00+00:00"
+
+        moved_at = "2026-03-01T00:00:00+00:00"
+        with patch("backend.planner.repository.now_iso", return_value=moved_at):
+            planner.update_stop(
+                "revision-stop",
+                trip_id,
+                {"start_date": "2026-03-28", "end_date": "2026-03-28"},
+            )
+        moved = activity_event()
+        assert moved.decoded("DTSTART") == datetime(2026, 3, 29, 3, 30)
+        assert moved.decoded("DTSTAMP") == datetime(2026, 3, 1, 0, 0, tzinfo=UTC)
+        assert moved.decoded("LAST-MODIFIED") == datetime(2026, 3, 1, 0, 0, tzinfo=UTC)
+        other_trip = TripRepository().get_by_id(other_trip_id)
+        assert other_trip is not None
+        assert other_trip.updated_at == "2026-01-01T00:00:00+00:00"
+
+        # Restore applicable evidence, lose only its coordinates, then restore
+        # them before deleting the stop. Each revision change must persist.
+        with patch("backend.planner.repository.now_iso", return_value="2026-03-02T00:00:00+00:00"):
+            planner.update_stop(
+                "revision-stop",
+                trip_id,
+                {"start_date": "2026-03-29", "end_date": "2026-03-29"},
+            )
+        assert activity_event().decoded("DTSTART") == datetime(2026, 3, 29, 1, 30, tzinfo=UTC)
+        coords_lost_at = "2026-03-03T00:00:00+00:00"
+        with patch("backend.planner.repository.now_iso", return_value=coords_lost_at):
+            planner.update_stop("revision-stop", trip_id, {"lat": None, "lon": None})
+        coords_lost = activity_event()
+        assert coords_lost.decoded("DTSTART") == datetime(2026, 3, 29, 3, 30)
+        assert coords_lost.decoded("DTSTAMP") == datetime(2026, 3, 3, 0, 0, tzinfo=UTC)
+        assert coords_lost.decoded("LAST-MODIFIED") == datetime(2026, 3, 3, 0, 0, tzinfo=UTC)
+
+        with patch("backend.planner.repository.now_iso", return_value="2026-03-04T00:00:00+00:00"):
+            planner.update_stop("revision-stop", trip_id, {"lat": 48.8566, "lon": 2.3522})
+        assert activity_event().decoded("DTSTART") == datetime(2026, 3, 29, 1, 30, tzinfo=UTC)
+
+        deleted_at = "2026-03-05T00:00:00+00:00"
+        with patch("backend.planner.repository.now_iso", return_value=deleted_at):
+            planner.delete_stop("revision-stop", trip_id)
+        deleted = activity_event()
+        assert deleted.decoded("DTSTART") == datetime(2026, 3, 29, 3, 30)
+        assert deleted.decoded("DTSTAMP") == datetime(2026, 3, 5, 0, 0, tzinfo=UTC)
+        assert deleted.decoded("LAST-MODIFIED") == datetime(2026, 3, 5, 0, 0, tzinfo=UTC)
+
     def test_flight_is_utc_private_and_deterministic(self, test_db):
         user = seed_user(test_db)
         trip_id = seed_trip(test_db, user)

@@ -318,8 +318,19 @@ class PlannerRepository:
         assignments = ", ".join(f"{c} = ?" for c in columns)
         now = now_iso()
         params = [values[c] for c in columns] + [now, row_id, trip_id]
+        zone_columns = (
+            {"lat", "lon", "start_date", "end_date"}.intersection(columns)
+            if table == "trip_plan_stops"
+            else set()
+        )
         with db_write() as conn:
             was_overview_item = False
+            old_stop = None
+            if zone_columns:
+                old_stop = conn.execute(
+                    "SELECT lat, lon, start_date, end_date FROM trip_plan_stops WHERE id = ? AND trip_id = ?",
+                    (row_id, trip_id),
+                ).fetchone()
             if table == "trip_plan_items":
                 old = conn.execute(
                     "SELECT status FROM trip_plan_items WHERE id = ? AND trip_id = ?",
@@ -334,10 +345,14 @@ class PlannerRepository:
                 was_overview_item or values.get("status") in ("booked", "done")
             ):
                 PlannerRepository._touch_trip(conn, trip_id, now)
+            if table == "trip_plan_stops" and old_stop is not None and any(
+                old_stop[field] != values[field] for field in zone_columns
+            ):
+                PlannerRepository._touch_trip(conn, trip_id, now)
 
     @staticmethod
     def _touch_trip(conn: sqlite3.Connection, trip_id: str, now: str) -> None:
-        """Advance the overview revision in the same write as planner changes."""
+        """Advance the overview and activity timezone revision in this write."""
         conn.execute(
             "UPDATE trips SET updated_at = ? WHERE id = ?",
             (now, trip_id),
@@ -346,4 +361,8 @@ class PlannerRepository:
     @staticmethod
     def _delete(table: str, row_id: str, trip_id: str) -> None:
         with db_write() as conn:
-            conn.execute(f"DELETE FROM {table} WHERE id = ? AND trip_id = ?", (row_id, trip_id))
+            cursor = conn.execute(
+                f"DELETE FROM {table} WHERE id = ? AND trip_id = ?", (row_id, trip_id)
+            )
+            if table == "trip_plan_stops" and cursor.rowcount:
+                PlannerRepository._touch_trip(conn, trip_id, now_iso())
