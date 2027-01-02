@@ -520,6 +520,14 @@ class FlightRepository:
                     flight_id,
                 ),
             )
+            # The trip may belong to another user after an accepted share merge.
+            # Resolve its current membership from the successfully updated flight,
+            # so a reschedule advances the right trip in this transaction.
+            conn.execute(
+                """UPDATE trips SET updated_at = ?
+                   WHERE id = (SELECT trip_id FROM flights WHERE id = ?)""",
+                (now, flight_id),
+            )
 
     def update(self, flight_id: str, user_id: int, updates: dict) -> None:
         set_clause = ", ".join(f"{k} = ?" for k in updates)
@@ -551,7 +559,6 @@ class FlightRepository:
                 changed_at = updates.get("updated_at") or now_iso()
                 touch_flight_trips(
                     conn,
-                    user_id,
                     changed_at,
                     previous["trip_id"],
                     updates.get("trip_id") if membership_changed else None,
@@ -566,4 +573,4 @@ class FlightRepository:
                 "DELETE FROM flights WHERE id = ? AND user_id = ?", (flight_id, user_id)
             )
             if cursor.rowcount and row and row["trip_id"]:
-                touch_flight_trips(conn, user_id, now_iso(), row["trip_id"])
+                touch_flight_trips(conn, now_iso(), row["trip_id"])

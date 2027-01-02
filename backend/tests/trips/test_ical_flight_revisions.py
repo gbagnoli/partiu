@@ -12,6 +12,7 @@ from backend.tests.trips.test_ical_service import seed_flight
 from backend.trash.service import TrashService
 from backend.trips.ical_service import IcalService
 from backend.trips.repository import TripRepository
+from backend.trips.sharing_repository import ShareRepository
 
 
 def _overview(trip_id: str):
@@ -34,6 +35,88 @@ def _set_trip_revision(*trip_ids: str, value: str = "2026-01-01T00:00:00+00:00")
 
 
 class TestFlightMembershipRevision:
+    def test_synced_reschedule_revises_manual_trip_overview(self, test_db):
+        user = seed_user(test_db)
+        trip_id = seed_trip(test_db, user)
+        seed_flight(
+            test_db,
+            trip_id,
+            user,
+            departure_datetime="2026-04-03T08:00:00+00:00",
+            arrival_datetime="2026-04-03T10:00:00+00:00",
+        )
+        with db_write() as conn:
+            conn.execute("UPDATE trips SET is_auto_generated=0 WHERE id=?", (trip_id,))
+        _set_trip_revision(trip_id)
+        before = _overview(trip_id)
+        assert before.decoded("DTSTART") == date(2026, 4, 3)
+        assert before.decoded("DTEND") == date(2026, 4, 4)
+        with db_conn() as conn:
+            fields = dict(
+                conn.execute("SELECT * FROM flights WHERE trip_id=?", (trip_id,)).fetchone()
+            )
+        fields.update(
+            departure_datetime="2026-04-04T08:00:00+00:00",
+            arrival_datetime="2026-04-04T10:00:00+00:00",
+        )
+
+        FlightRepository().update_synced(fields["id"], fields, "2027-01-02T14:00:00+00:00")
+
+        event = _overview(trip_id)
+        assert event.decoded("DTSTART") == date(2026, 4, 4)
+        assert event.decoded("DTEND") == date(2026, 4, 5)
+        assert event.decoded("DTSTAMP") == datetime(2027, 1, 2, 14, 0, tzinfo=UTC)
+        assert event.decoded("LAST-MODIFIED") == datetime(2027, 1, 2, 14, 0, tzinfo=UTC)
+
+    def test_shared_trip_flight_owner_revises_on_cancel_but_trip_owner_cannot_write(
+        self, test_db
+    ):
+        trip_owner = seed_user(test_db)
+        flight_owner = seed_user(test_db)
+        trip_id = seed_trip(test_db, trip_owner)
+        ShareRepository().create_share(trip_id, flight_owner, trip_owner, "accepted")
+        seed_flight(
+            test_db,
+            trip_id,
+            flight_owner,
+            departure_datetime="2026-04-03T08:00:00+00:00",
+            arrival_datetime="2026-04-03T10:00:00+00:00",
+        )
+        seed_flight(
+            test_db,
+            trip_id,
+            flight_owner,
+            flight_number="LH723",
+            departure_datetime="2026-04-06T08:00:00+00:00",
+            arrival_datetime="2026-04-06T10:00:00+00:00",
+        )
+        later_flight = TripRepository().get_flights_for_trip(trip_id)[1]
+        _set_trip_revision(trip_id)
+        assert _overview(trip_id).decoded("DTEND") == date(2026, 4, 7)
+
+        # A shared-trip merge can leave the flight owned by its original user.
+        FlightRepository().update(
+            later_flight["id"],
+            trip_owner,
+            {"status": "cancelled", "updated_at": "2027-01-02T15:00:00+00:00"},
+        )
+        assert TripRepository().get_flights_for_trip(trip_id)[1]["status"] == "upcoming"
+        assert _overview(trip_id).decoded("LAST-MODIFIED") == datetime(2026, 1, 1, tzinfo=UTC)
+
+        FlightRepository().update(
+            later_flight["id"],
+            flight_owner,
+            {"status": "cancelled", "updated_at": "2027-01-02T15:30:00+00:00"},
+        )
+
+        event = _overview(trip_id)
+        assert event.decoded("DTEND") == date(2026, 4, 4)
+        assert event.decoded("DTSTAMP") == datetime(2027, 1, 2, 15, 30, tzinfo=UTC)
+        assert event.decoded("LAST-MODIFIED") == datetime(2027, 1, 2, 15, 30, tzinfo=UTC)
+        with db_conn() as conn:
+            row = conn.execute("SELECT updated_at FROM trips WHERE id=?", (trip_id,)).fetchone()
+        assert row["updated_at"] == "2027-01-02T15:30:00+00:00"
+
     def test_assign_and_unassign_advance_the_affected_calendar_revisions(self, test_db):
         user = seed_user(test_db)
         source = seed_trip(test_db, user)
