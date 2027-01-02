@@ -11,6 +11,20 @@ from .domain import Trip
 from .mappers import row_to_trip
 
 
+def touch_flight_trips(
+    conn: sqlite3.Connection,
+    user_id: int,
+    now: str,
+    old_trip_id: str | None,
+    new_trip_id: str | None = None,
+) -> None:
+    """Advance overview revisions for the owned trips affected by a flight."""
+    conn.execute(
+        "UPDATE trips SET updated_at = ? WHERE user_id = ? AND id IN (?, ?)",
+        (now, user_id, old_trip_id, new_trip_id),
+    )
+
+
 class TripRepository:
     # -- Reads: single/bulk trips -------------------------------------------
 
@@ -721,17 +735,27 @@ class TripRepository:
 
     def assign_flight(self, flight_id: str, trip_id: str, user_id: int, now: str) -> None:
         with db_write() as conn:
-            conn.execute(
+            previous = conn.execute(
+                "SELECT trip_id FROM flights WHERE id = ? AND user_id = ?",
+                (flight_id, user_id),
+            ).fetchone()
+            if not previous or previous["trip_id"] == trip_id:
+                return
+            cursor = conn.execute(
                 "UPDATE flights SET trip_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
                 (trip_id, now, flight_id, user_id),
             )
+            if cursor.rowcount:
+                touch_flight_trips(conn, user_id, now, previous["trip_id"], trip_id)
 
     def unassign_flight(self, flight_id: str, trip_id: str, user_id: int, now: str) -> None:
         with db_write() as conn:
-            conn.execute(
+            cursor = conn.execute(
                 "UPDATE flights SET trip_id = NULL, updated_at = ? WHERE id = ? AND trip_id = ? AND user_id = ?",
                 (now, flight_id, trip_id, user_id),
             )
+            if cursor.rowcount:
+                touch_flight_trips(conn, user_id, now, trip_id)
 
     # -- Destination city resolution (for the image feature) ------------------
 

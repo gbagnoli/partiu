@@ -87,6 +87,15 @@ class TrashRepository:
         """Re-insert the snapshot and drop the trash row in one transaction."""
         with db_write() as conn:
             result = restore_graph(conn, graph)
+            # A flight-root snapshot contains one flight; only its successful
+            # insertion revises its trip. Full trip restores keep their path.
+            if (
+                "trips" not in graph
+                and result.get("flights", {}).get("restored", 0)
+                and (flight_rows := graph.get("flights"))
+                and (trip_id := flight_rows[0].get("trip_id"))
+            ):
+                conn.execute("UPDATE trips SET updated_at = ? WHERE id = ?", (now_iso(), trip_id))
             conn.execute("DELETE FROM trash WHERE id = ?", (trash_id,))
         return result
 

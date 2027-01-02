@@ -3,6 +3,7 @@
 import sqlite3
 
 from ..database import db_conn, db_write
+from ..trips.repository import touch_flight_trips
 from ..utils import now_iso
 from .domain import Flight
 from .mappers import row_to_flight
@@ -524,31 +525,45 @@ class FlightRepository:
         set_clause = ", ".join(f"{k} = ?" for k in updates)
         with db_write() as conn:
             previous = None
-            if "status" in updates:
+            if "status" in updates or "trip_id" in updates:
                 previous = conn.execute(
                     "SELECT trip_id, status FROM flights WHERE id = ? AND user_id = ?",
                     (flight_id, user_id),
                 ).fetchone()
-            conn.execute(
+            cursor = conn.execute(
                 f"UPDATE flights SET {set_clause} WHERE id = ? AND user_id = ?",
                 (*updates.values(), flight_id, user_id),
             )
+            if not previous or not cursor.rowcount:
+                return
             cancellation_statuses = {"cancelled", "canceled"}
-            if (
-                previous
+            cancellation_transition = (
+                "status" in updates
                 and previous["trip_id"]
                 and previous["status"] != updates["status"]
                 and (
                     previous["status"] in cancellation_statuses
                     or updates["status"] in cancellation_statuses
                 )
-            ):
+            )
+            membership_changed = "trip_id" in updates and previous["trip_id"] != updates["trip_id"]
+            if cancellation_transition or membership_changed:
                 changed_at = updates.get("updated_at") or now_iso()
-                conn.execute(
-                    "UPDATE trips SET updated_at = ? WHERE id = ?",
-                    (changed_at, previous["trip_id"]),
+                touch_flight_trips(
+                    conn,
+                    user_id,
+                    changed_at,
+                    previous["trip_id"],
+                    updates.get("trip_id") if membership_changed else None,
                 )
 
     def delete_owned(self, flight_id: str, user_id: int) -> None:
         with db_write() as conn:
-            conn.execute("DELETE FROM flights WHERE id = ? AND user_id = ?", (flight_id, user_id))
+            row = conn.execute(
+                "SELECT trip_id FROM flights WHERE id = ? AND user_id = ?", (flight_id, user_id)
+            ).fetchone()
+            cursor = conn.execute(
+                "DELETE FROM flights WHERE id = ? AND user_id = ?", (flight_id, user_id)
+            )
+            if cursor.rowcount and row and row["trip_id"]:
+                touch_flight_trips(conn, user_id, now_iso(), row["trip_id"])
